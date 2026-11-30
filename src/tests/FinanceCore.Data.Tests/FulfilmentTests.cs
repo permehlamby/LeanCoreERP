@@ -930,6 +930,9 @@ public class FulfilmentTests
     private static Task<decimal> SumOfAsync(S s, Guid document, Guid account) =>
         s.T.ScalarAsync<decimal>($"select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and document_id = '{document}' and account_id = '{account}'");
 
+    private static Task<decimal> SumTcAsync(S s, Guid document, Guid account) =>
+        s.T.ScalarAsync<decimal>($"select coalesce(sum(amount_tc), 0) from core.journal_line where tenant_id = @t and document_id = '{document}' and account_id = '{account}'");
+
     private static Task<string> ItemStatusAsync(S s, Guid document) =>
         s.T.ScalarAsync<string>($"select oi.clearing_status from core.journal_line_open_item oi join core.journal_line l using (tenant_id, company_id, document_id, line_no) where oi.tenant_id = @t and oi.document_id = '{document}' and l.account_id = '{s.GrIr}'");
 
@@ -1125,7 +1128,7 @@ public class FulfilmentTests
     }
 
     [Fact]
-    public async Task ASupplierInvoiceAndCreditNoteOfAServiceCanBeInAForeignCurrencyAndAStockLineOrLandedCostCannot()
+    public async Task ASupplierInvoiceAndCreditNoteOfAServiceCanBeInAForeignCurrencyAndAStockLineThatWaitsForItsReceiptCannot()
     {
         var s = await SetupAsync();
         var t = s.T;
@@ -1168,9 +1171,6 @@ public class FulfilmentTests
         var rev = await ReversePurchaseInvoice(s, "rv", m.PurchaseInvoiceId);
         Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
 
-        // a charge for landed cost needs the stock valuation in the foreign currency
-        var landed = await Invoice("i2", "SI-2", "USD", 125, [], new PurchaseChargeInput("F1", "Freight", 100, pur.Code, 25, "LANDED_COST"));
-        Assert.Equal(["LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT"], Codes(landed));
         foreach (string chain in new[] { "LEDGER", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
@@ -2192,6 +2192,44 @@ public class FulfilmentTests
         }
     }
 
+
+    [Fact]
+    public async Task ALandedCostChargeInAForeignCurrencyIsAllocatedInLocalCurrencyToAReceiptInThatCurrency()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        Guid lcc = await AccountAsync(t, "PUR-LCC", "EXPENSE", "NONE");
+        await t.ExecuteAsync($"update core.gl_account set tax_code_rule = 'OPTIONAL' where tenant_id = @t and account_id = '{lcc}'");
+        Assert.Equal(CommandStatus.Ok, (await new AccountDeterminationCommands(t.App).CreateAsync(t.TenantId, t.Context("det-lcc", "write.config"),
+            new(t.CompanyId, D(("role_code", "LANDED_COST_CLEARING"), ("valid_from", "2026-01-01"), ("priority", 1), ("account_id", lcc))))).Status);
+        await t.ExecuteAsync("insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) select @t, @c, 'STOCK_COST_ADJUSTMENT', series_id, date '2026-01-01', 'test' from core.number_series where tenant_id = @t and series_code = 'STJ' and not exists (select 1 from core.number_series_assignment a where a.tenant_id = @t and a.company_id = @c and a.document_type = 'STOCK_COST_ADJUSTMENT')");
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-10', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-10', 0.9), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-20', 7.2), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-20', 0.9)");
+        var stock = new StockCommands(t.App);
+        var receipt = await stock.PostAsync(t.TenantId, Ctx(s, "fx1", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "RECEIPT", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10),
+            [new StockLineInput("D1", s.Item, s.Warehouse, 10, "C62", UnitPrice: 10m, Currency: "USD")]));
+        Assert.True(receipt.Status == CommandStatus.Ok, Describe(receipt));
+
+        // 100 USD of freight at 7.2 is 720 DKK on the clearing account, the tax 25 USD
+        var charge = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new PostPurchaseInvoiceRequest(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 125, [], Charges: [new PurchaseChargeInput("F1", "Freight", 100, pur.Code, 25, "LANDED_COST")]));
+        Assert.True(charge.Status == CommandStatus.Ok, Describe(charge));
+        Assert.Equal((100m, 720m), (await SumTcAsync(s, charge.Value!.JournalDocumentId, lcc), await SumOfAsync(s, charge.Value.JournalDocumentId, lcc)));
+
+        // the allocation works in local currency: the stock goes up by 720 and the clearing account is empty
+        int chargeLine = (int)await t.ScalarAsync<long>($"select line_no from core.journal_line where tenant_id = @t and document_id = '{charge.Value.JournalDocumentId}' and account_id = '{lcc}'");
+        var allocated = await stock.AllocateLandedCostAsync(t.TenantId, Ctx(s, "lc1", "landed_cost.allocate"), new(t.CompanyId, new(charge.Value.JournalDocumentId, chargeLine), "QUANTITY", [new(receipt.Value!.StockDocumentId, 1)], new DateOnly(2026, 3, 21)));
+        Assert.True(allocated.Status == CommandStatus.Ok, Describe(allocated));
+        Assert.Equal((720m, 720m, 1420m, 0m), (allocated.Value!.TotalCostLc, allocated.Value.Lines[0].OnHandPartLc, await BalanceAsync(s, s.Inventory), await BalanceAsync(s, lcc)));
+        var undone = await stock.ReverseLandedCostAsync(t.TenantId, Ctx(s, "lc2", "landed_cost.allocate"), new(t.CompanyId, allocated.Value.AllocationId, "CORRECTION", new DateOnly(2026, 3, 22)));
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((700m, 720m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, lcc)));
+        foreach (string chain in new[] { "LEDGER", "STOCK", "CLEARING" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify));
+        }
+    }
     [Fact]
     public async Task AChargeOfTheInvoiceIsBookedToExpenseOrToLandedCostClearingAndIsReversedWithTheInvoice()
     {
