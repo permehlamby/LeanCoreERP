@@ -4,7 +4,7 @@ namespace FinanceCore.Core.Masters;
 /// <summary>State is OPEN (open or partly cleared, the default), WRITTEN_OFF (cleared by gr-ir:write-off and not reset), CLEARED (cleared otherwise) or ALL. AsOf is the date the age counts to (today when absent).</summary>
 public sealed record GrIrQueryRequest(Guid CompanyId, string? State = null, Guid? PurchaseOrderId = null, Guid? SupplierPartnerId = null, DateOnly? AsOf = null, int? Limit = null, string? Cursor = null);
 
-/// <summary>One GR/IR item. The source is the document that holds it: a RECEIPT, a DIRECT_RECEIPT (a receipt without an order, 10), a RETURN, an INVOICE, a CREDIT_NOTE or a WRITE_OFF. The supplier is not known for a direct receipt.</summary>
+/// <summary>One GR/IR item. The source is the document that holds it: a RECEIPT, a DIRECT_RECEIPT (a receipt without an order, 10), a DROPSHIP confirmation (11, 5.3), a RETURN, an INVOICE, a CREDIT_NOTE or a WRITE_OFF. The supplier is not known for a direct receipt.</summary>
 public sealed record GrIrQueryItem(
     Guid DocumentId, int LineNo, Guid AccountId, string DocumentType, DateOnly PostingDate, int AgeDays, decimal AmountLc, decimal ClearedLc, decimal ResidualLc, string State, string SourceKind, Guid SourceId,
     Guid? SupplierPartnerId, IReadOnlyList<Guid> OrderIds);

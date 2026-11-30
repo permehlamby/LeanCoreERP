@@ -122,6 +122,11 @@ public sealed partial class PurchaseInvoiceCommands
                 foreach (ReceiptLine rl in await ReadReceiptLinesAsync(tx, tenantId, companyId, it.PurchaseOrderId.Value, it.PurchaseOrderLineNo.Value, ct))
                     if (rl.StockDocumentId is { } sd && rl.StockDocumentLineNo is { } sl)
                         await AddResidualAsync(sd, sl);
+                // a dropship line has confirmations in place of receipts: the credit item of the DROPSHIP_COST journal of each is its GR/IR item
+                if (ol.Dropship)
+                    foreach (ReceiptLine c in await ReadDropshipConfirmationsAsync(tx, tenantId, companyId, it.PurchaseOrderId.Value, it.PurchaseOrderLineNo.Value, ct))
+                        if (c.JournalId is { } dj && c.ItemLine is { } dl && await ReadResidualAsync(tx, tenantId, companyId, dj, dl, ol.ItemGroup, ol.Warehouse, ol.ItemId, false, ct) is { } dx)
+                            found.Add(dx);
                 var returns = new List<(Guid Stock, int Line)>();
                 await using (var cmd = tx.Command(
                     "select h.stock_document_id, x.stock_document_line_no from core.purchase_return_line x join core.purchase_return h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.return_id = x.return_id " +
@@ -281,7 +286,7 @@ public sealed partial class PurchaseInvoiceCommands
             "join core.journal_line l on l.tenant_id = oi.tenant_id and l.company_id = oi.company_id and l.document_id = oi.document_id and l.line_no = oi.line_no " +
             "join core.journal_document d on d.tenant_id = l.tenant_id and d.company_id = l.company_id and d.document_id = l.document_id " +
             "where oi.tenant_id = @t and oi.company_id = @c and oi.document_id = @d and oi.line_no = @n and oi.partner_id is null and exists (select 1 from core.account_determination a where a.tenant_id = l.tenant_id " +
-            "and a.company_id = l.company_id and a.role_code = 'GR_IR' and a.account_id = l.account_id)" + (forUpdate ? " for update of oi" : ""));
+            "and a.company_id = l.company_id and a.role_code in ('GR_IR', 'DROPSHIP_CLEARING') and a.account_id = l.account_id)" + (forUpdate ? " for update of oi" : ""));
         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", document); cmd.Parameters.AddWithValue("n", line);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;

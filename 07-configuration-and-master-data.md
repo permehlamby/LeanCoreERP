@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bq Credit note, write-off and query of dropship items (F-IMPL-111, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 7.3, 7.5, 8 and 13.2bp. No migration.
+
+1. **Built.** Amount credit of a dropship invoice line (all cost of goods sold), `gr-ir:query` with the source DROPSHIP and the roles GR_IR and DROPSHIP_CLEARING, `gr-ir:write-off` of dropship items by order line or open item.
+2. **Choices.** A return credit of a dropship line is rejected. The confirmation is not in the digest of the credit rows.
+3. **Not built.** Returns of a confirmation and their credit.
+
 ### 13.2bp Supplier invoice of a dropship line (F-IMPL-110, 2026-11-26)
 
 PROPOSED, written down so that spec and code agree. It builds on 11, 5.3, 6.6, 7.2 and 13.2bk, 13.2bo.

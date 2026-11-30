@@ -24,7 +24,7 @@ public sealed partial class PurchaseInvoiceCommands
 
     private sealed record InvoiceRow(
         int LineNo, Guid OrderId, int OrderLineNo, Guid? ReceiptId, int? ReceiptLineNo, decimal BaseQuantity, decimal UnitPrice, decimal Net, decimal? OrderUnitPrice, string? MatchMode,
-        decimal? Tolerance, Guid? TaxCodeId, Guid? StockDocId, int? StockLine, decimal Diff, decimal OnHandPart, decimal ConsumedPart);
+        decimal? Tolerance, Guid? TaxCodeId, Guid? StockDocId, int? StockLine, decimal Diff, decimal OnHandPart, decimal ConsumedPart, Guid? DropshipId = null);
 
     private sealed class CreditWork(int index, PurchaseCreditLineInput input, InvoiceRow row, OrderLine line, bool stock, Guid account)
     {
@@ -156,14 +156,14 @@ public sealed partial class PurchaseInvoiceCommands
         foreach (Guid invoiceId in invoiceIds)
         {
             await using var cmd = tx.Command(
-                "select line_no, purchase_order_id, purchase_order_line_no, receipt_id, receipt_line_no, base_quantity, unit_price, net_amount, order_unit_price, match_mode_used, tolerance_used, tax_code_id, stock_document_id, stock_document_line_no, price_difference_lc, on_hand_part_lc, consumed_part_lc " +
+                "select line_no, purchase_order_id, purchase_order_line_no, receipt_id, receipt_line_no, base_quantity, unit_price, net_amount, order_unit_price, match_mode_used, tolerance_used, tax_code_id, stock_document_id, stock_document_line_no, price_difference_lc, on_hand_part_lc, consumed_part_lc, dropship_confirmation_id " +
                 "from core.purchase_invoice_line where tenant_id = @t and company_id = @c and purchase_invoice_id = @i and line_kind = 'MATCHED'");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", invoiceId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
                 rows[(invoiceId, r.GetInt32(0))] = new InvoiceRow(r.GetInt32(0), r.IsDBNull(1) ? Guid.Empty : r.GetGuid(1), r.IsDBNull(2) ? 0 : r.GetInt32(2), r.IsDBNull(3) ? null : r.GetGuid(3), r.IsDBNull(4) ? null : r.GetInt32(4), r.GetDecimal(5), r.GetDecimal(6), r.GetDecimal(7),
                     r.IsDBNull(8) ? null : r.GetDecimal(8), r.IsDBNull(9) ? null : r.GetString(9).Trim(), r.IsDBNull(10) ? null : r.GetDecimal(10), r.IsDBNull(11) ? null : r.GetGuid(11),
-                    r.IsDBNull(12) ? null : r.GetGuid(12), r.IsDBNull(13) ? null : r.GetInt32(13), r.GetDecimal(14), r.GetDecimal(15), r.GetDecimal(16));
+                    r.IsDBNull(12) ? null : r.GetGuid(12), r.IsDBNull(13) ? null : r.GetInt32(13), r.GetDecimal(14), r.GetDecimal(15), r.GetDecimal(16), r.IsDBNull(17) ? null : r.GetGuid(17));
         }
         await using (var cmd = tx.Command("select purchase_order_id from core.purchase_order where tenant_id = @t and company_id = @c and purchase_order_id = any(@ids) order by purchase_order_id for update"))
         {
@@ -223,18 +223,23 @@ public sealed partial class PurchaseInvoiceCommands
                 ? (direct is null ? null : await DirectOrderLineAsync(tx, tenantId, companyId, supplier, direct, ct))
                 : await ReadOrderLineAsync(tx, tenantId, companyId, row.OrderId, row.OrderLineNo, ct);
             if (ol is null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p, ("reason", "the order line of the invoice line is not found"))); continue; }
-            if (ol.ItemType == "GOODS" && row.ReceiptId is null && row.StockDocId is null) { errors.Add(Error("LIMIT.CREDIT_UNRECEIVED_NOT_BUILT", "P2", p + "/invoice_line_no", ("line_no", l.InvoiceLineNo), ("reason", "the line waits for its receipt"))); continue; }
-            bool stock = ol.ItemType == "GOODS" && (row.ReceiptId is not null || row.StockDocId is not null);
-            string role = stock ? "GR_IR" : "PURCHASE_EXPENSE";
+            if (ol.ItemType == "GOODS" && row.ReceiptId is null && row.StockDocId is null && row.DropshipId is null) { errors.Add(Error("LIMIT.CREDIT_UNRECEIVED_NOT_BUILT", "P2", p + "/invoice_line_no", ("line_no", l.InvoiceLineNo), ("reason", "the line waits for its receipt"))); continue; }
+            bool stock = ol.ItemType == "GOODS" && (row.ReceiptId is not null || row.StockDocId is not null || row.DropshipId is not null);
+            string role = stock ? (row.DropshipId is not null ? "DROPSHIP_CLEARING" : "GR_IR") : "PURCHASE_EXPENSE";
             var account = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, role, ol.ItemGroup, ol.Warehouse, stock ? null : supplier, ol.ItemId, postingDate, ct);
             if (account is null) { errors.Add(Error("ORDER.ACCOUNT_DETERMINATION_MISSING", "P5", p, ("role_code", role), ("item_id", ol.ItemId))); continue; }
             running[(lineInvoice, l.InvoiceLineNo)] = running.GetValueOrDefault((lineInvoice, l.InvoiceLineNo)) + l.CreditAmountNet;
             var w = new CreditWork(i, l, row, ol, stock, account.AccountId) { InvoiceId = lineInvoice, AdjustAmount = stock ? l.CreditAmountNet : 0m };
             if (isReturn)
             {
-                if (!stock || direct is not null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/return_id", ("reason", "a return credit credits a line of an order receipt"))); continue; }
+                if (!stock || direct is not null || row.DropshipId is not null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/return_id", ("reason", "a return credit credits a line of an order receipt (a dropship line is credited by amount)"))); continue; }
                 CommandError? refused = await PlanReturnCreditAsync(tx, tenantId, companyId, lineInvoice, w, p, runningReturn, runningQuantity, costRead, lcScale, ct);
                 if (refused is not null) { errors.Add(refused); continue; }
+            }
+            else if (stock && row.DropshipId is not null)
+            {
+                // a dropship line has no stock: the whole credit is cost of goods sold (7.2, the dropship part)
+                w.OnHand = 0m; w.Consumed = l.CreditAmountNet;
             }
             else if (stock)
             {
@@ -310,12 +315,12 @@ public sealed partial class PurchaseInvoiceCommands
                     ["line_no"] = linkRows.Count + 1, ["line_kind"] = "MATCHED", ["purchase_order_id"] = w.Row.OrderId == Guid.Empty ? null : w.Row.OrderId, ["purchase_order_line_no"] = w.Row.OrderId == Guid.Empty ? null : w.Row.OrderLineNo, ["receipt_id"] = null, ["receipt_line_no"] = null,
                     ["stock_document_id"] = null, ["stock_document_line_no"] = null, ["base_quantity"] = -w.Quantity, ["unit_price"] = w.Row.UnitPrice, ["net_amount"] = -w.Input.CreditAmountNet,
                     ["tax_amount"] = -w.Input.TaxAmount!.Value, ["order_unit_price"] = w.Row.OrderUnitPrice, ["match_mode_used"] = w.Row.MatchMode, ["tolerance_used"] = w.Row.Tolerance,
-                    ["price_difference_lc"] = w.Stock ? -w.AdjustAmount : 0m, ["on_hand_part_lc"] = -w.OnHand, ["consumed_part_lc"] = -w.Consumed, ["dropship_part_lc"] = 0m, ["unreceived_gr_ir_lc"] = 0m,
+                    ["price_difference_lc"] = w.Stock ? -w.AdjustAmount : 0m, ["on_hand_part_lc"] = -w.OnHand, ["consumed_part_lc"] = w.Row.DropshipId is not null ? 0m : -w.Consumed, ["dropship_part_lc"] = w.Row.DropshipId is not null ? -w.Consumed : 0m, ["unreceived_gr_ir_lc"] = 0m,
                     ["gr_ir_clearing_id"] = w.Stock ? clearingIds[w.Account] : null, ["tax_code_id"] = code, ["tax_code_version_id"] = tax?.VersionId, ["tax_date"] = tax?.TaxDate, ["journal_line_no"] = w.Main,
-                    ["credits_invoice_line_no"] = w.Input.InvoiceLineNo, ["credits_purchase_invoice_id"] = w.InvoiceId, ["return_id"] = w.Input.ReturnId, ["return_line_no"] = w.Input.ReturnLineNo, ["line_ref"] = w.Input.LineRef
+                    ["credits_invoice_line_no"] = w.Input.InvoiceLineNo, ["credits_purchase_invoice_id"] = w.InvoiceId, ["dropship_confirmation_id"] = w.Row.DropshipId, ["return_id"] = w.Input.ReturnId, ["return_line_no"] = w.Input.ReturnLineNo, ["line_ref"] = w.Input.LineRef
                 });
             }
-            return PurchaseCreditRules.Digest(headerDigest, linkRows.Select(r => (IReadOnlyDictionary<string, object?>)r.Where(kv => kv.Key != "line_ref").ToDictionary(kv => kv.Key, kv => kv.Value)).ToList());
+            return PurchaseCreditRules.Digest(headerDigest, linkRows.Select(r => (IReadOnlyDictionary<string, object?>)r.Where(kv => kv.Key is not ("line_ref" or "dropship_confirmation_id")).ToDictionary(kv => kv.Key, kv => kv.Value)).ToList());
         }
 
         StockDraft? stockDraft = null;
@@ -527,8 +532,10 @@ public sealed partial class PurchaseInvoiceCommands
     {
         await using var cmd = t.Command(
             "insert into core.purchase_invoice_line (tenant_id, company_id, purchase_invoice_id, line_no, line_kind, purchase_order_id, purchase_order_line_no, base_quantity, unit_price, net_amount, tax_amount, " +
-            "order_unit_price, match_mode_used, tolerance_used, price_difference_lc, on_hand_part_lc, consumed_part_lc, gr_ir_clearing_id, tax_code_id, tax_code_version_id, tax_date, journal_line_no, credits_invoice_line_no, return_id, return_line_no, credits_purchase_invoice_id) " +
-            "values (@t, @c, @id, @n, 'MATCHED', @o, @ol, @bq, @up, @net, @tax, @oup, @mm, @tol, @pd, @oh, @co, @gc, @tc, @tv, @td, @jl, @cl, @rid, @rln, @cpi)");
+            "order_unit_price, match_mode_used, tolerance_used, price_difference_lc, on_hand_part_lc, consumed_part_lc, gr_ir_clearing_id, tax_code_id, tax_code_version_id, tax_date, journal_line_no, credits_invoice_line_no, return_id, return_line_no, credits_purchase_invoice_id, dropship_confirmation_id, dropship_part_lc) " +
+            "values (@t, @c, @id, @n, 'MATCHED', @o, @ol, @bq, @up, @net, @tax, @oup, @mm, @tol, @pd, @oh, @co, @gc, @tc, @tv, @td, @jl, @cl, @rid, @rln, @cpi, @dc, @dp)");
+        cmd.Parameters.Add(new NpgsqlParameter("dc", NpgsqlDbType.Uuid) { Value = row["dropship_confirmation_id"] ?? DBNull.Value });
+        cmd.Parameters.AddWithValue("dp", row["dropship_part_lc"]!);
         cmd.Parameters.Add(new NpgsqlParameter("cpi", NpgsqlDbType.Uuid) { Value = row["credits_purchase_invoice_id"] ?? DBNull.Value });
         cmd.Parameters.AddWithValue("bq", row["base_quantity"]!);
         cmd.Parameters.Add(new NpgsqlParameter("rid", NpgsqlDbType.Uuid) { Value = row["return_id"] ?? DBNull.Value });
