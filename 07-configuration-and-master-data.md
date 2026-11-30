@@ -805,13 +805,21 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bx Return credit in a foreign currency (F-IMPL-118, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bw, 13.2bt and 11, 7.3. No migration.
+
+1. **Built.** A credit note of kind RETURN for a return of a receipt in a foreign currency: the share of the debit item of the return is taken in the transaction currency, and in local, group and reporting currency at the book value of the item (pro rata, the last part takes the rest). The pair of GR/IR lines of the credit and the share net to zero in the transaction currency; the residual in the other currencies is the realised exchange difference, posted as the difference document of the clearing (03, 3.1), as at the invoice. A price difference between the credit and the share is split as before and taken out of stock at the book value of the receipt (13.2bu).
+2. **Choices.** The group and reporting amounts of the share are rounded to two decimals.
+3. **Not built.** The reversal of such a credit note (the clearing has a difference document).
+
 ### 13.2bw Return of a receipt in a foreign currency (F-IMPL-117, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bs and 11, 4.3. No migration.
 
 1. **Built.** A purchase return of a receipt line valued in a foreign currency is valued at the book value of the receipt: the local value as before (the layer or the average), the transaction value pro rata of the original (the last part takes the rest). The journal is in the currency of the receipt: the GR/IR debit in that currency, the local amount the book value, so no exchange difference arises. The reversal of the return mirrors both values.
 2. **Choices.** A return of a delivery in a foreign currency (sales) is not built. One currency per document, a mix with local lines is refused.
-3. **Not built.** The return credit (credit note of kind RETURN) for such a return.
+3. **Built later in the same finding set (F-IMPL-118).** The return credit for such a return: see 13.2bx.
 
 ### 13.2bv Landed cost in a foreign currency (F-IMPL-116, 2026-11-30)
 

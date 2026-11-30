@@ -50,6 +50,9 @@ public sealed partial class PurchaseInvoiceCommands
         public Guid ReturnJournal { get; set; }
         public int ReturnItemLine { get; set; }
         public decimal ReturnShare { get; set; }
+        public decimal? ReturnShareLc { get; set; }   // only for a return of a receipt in a foreign currency: the share of the debit item in local, group and reporting currency
+        public decimal ReturnShareGc { get; set; }
+        public decimal? ReturnShareRc { get; set; }
     }
 
     public async Task<CommandResult<PurchaseCreditNoteResult>> PostCreditNoteAsync(Guid tenantId, CommandContext ctx, PostPurchaseCreditNoteRequest req, CancellationToken ct = default)
@@ -236,7 +239,7 @@ public sealed partial class PurchaseInvoiceCommands
             if (isReturn)
             {
                 if (!stock || direct is not null || row.DropshipId is not null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/return_id", ("reason", "a return credit credits a line of an order receipt (a dropship line is credited by amount)"))); continue; }
-                CommandError? refused = await PlanReturnCreditAsync(tx, tenantId, companyId, lineInvoice, w, p, runningReturn, runningQuantity, costRead, lcScale, ct);
+                CommandError? refused = await PlanReturnCreditAsync(tx, tenantId, companyId, lineInvoice, w, p, runningReturn, runningQuantity, costRead, lcScale, currency != company.LocalCurrency ? localScale : null, ct);
                 if (refused is not null) { errors.Add(refused); continue; }
             }
             else if (stock && row.DropshipId is not null)
@@ -262,7 +265,7 @@ public sealed partial class PurchaseInvoiceCommands
             {
                 // a stock line in a foreign currency (10, 4.2): stock and cost of goods sold are taken out at the book value of the receipt, the rate it was valued at, whatever the rate of the credit.
                 // The rest of the credit, at the rate of its date, is the exchange difference of the document (02, 5.2)
-                if (isReturn || row.DropshipId is not null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "a return credit or a dropship line in a foreign currency"))); continue; }
+                if (row.DropshipId is not null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "a dropship line in a foreign currency"))); continue; }
                 decimal? bookRate = await ReceiptBookRateAsync(tx, tenantId, companyId, direct, row, currency, ct);
                 if (bookRate is null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "the receipt of the line is not valued in the currency of the credit"))); continue; }
                 w.OnHandLc = PostingRules.Round(w.OnHand * bookRate.Value, localScale);
@@ -409,14 +412,20 @@ public sealed partial class PurchaseInvoiceCommands
             if (!w.IsReturn) continue;
             // the debit item of the return line, locked and read again: it must still hold the share
             Residual? now = await ReadResidualAsync(tx, tenantId, companyId, w.ReturnJournal, w.ReturnItemLine, null, null, null, true, ct);
-            if (now is null || now.Lc < w.ReturnShare || main.AmountLc + (adjust?.AmountLc ?? 0m) + w.ReturnShare != 0m || main.AmountTc + (adjust?.AmountTc ?? 0m) + w.ReturnShare != 0m)
+            // a return of a receipt in a foreign currency: the debit item is in that currency at its book value, so the credit and the share net to zero in the transaction currency only
+            bool fx = w.ReturnShareLc is not null;
+            if (now is null || now.Lc < (w.ReturnShareLc ?? w.ReturnShare) || main.AmountTc + (adjust?.AmountTc ?? 0m) + w.ReturnShare != 0m || (!fx && main.AmountLc + (adjust?.AmountLc ?? 0m) + w.ReturnShare != 0m))
                 throw new MatchRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
-            decimal gc = -(main.AmountGc + (adjust?.AmountGc ?? 0m));
-            decimal? rc = main.AmountRc is null ? null : -(main.AmountRc + (adjust?.AmountRc ?? 0m));
-            returnItems.Add((w.ReturnJournal, w.ReturnItemLine, w.ReturnShare, w.ReturnShare, gc, rc));
-            items.Add((w.ReturnJournal, w.ReturnItemLine, main.CurrencyLc, w.ReturnShare, w.ReturnShare, gc, rc));
+            decimal gc = fx ? w.ReturnShareGc : -(main.AmountGc + (adjust?.AmountGc ?? 0m));
+            decimal? rc = fx ? w.ReturnShareRc : main.AmountRc is null ? null : -(main.AmountRc + (adjust?.AmountRc ?? 0m));
+            returnItems.Add((w.ReturnJournal, w.ReturnItemLine, w.ReturnShare, w.ReturnShareLc ?? w.ReturnShare, gc, rc));
+            items.Add((w.ReturnJournal, w.ReturnItemLine, fx ? credit.TransactionCurrency : main.CurrencyLc, w.ReturnShare, w.ReturnShareLc ?? w.ReturnShare, gc, rc));
         }
-        if (items.Sum(i => i.Tc) != 0m || items.Sum(i => i.Lc) != 0m || items.Sum(i => i.Gc) != 0m || items.Sum(i => i.Rc ?? 0m) != 0m)
+        // the items net to zero in the transaction currency; in local, group and reporting currency the residual is the realised exchange difference of a foreign-currency return (03, 3.1)
+        decimal resLc = items.Sum(i => i.Lc), resGc = items.Sum(i => i.Gc);
+        decimal? resRc = items.Any(i => i.Rc is null) ? null : items.Sum(i => i.Rc ?? 0m);
+        bool fxDifference = works.Any(w => w.ReturnShareLc is not null) && (resLc != 0m || resGc != 0m || resRc is not null and not 0m);
+        if (items.Sum(i => i.Tc) != 0m || (!fxDifference && (resLc != 0m || resGc != 0m || resRc is not null and not 0m)))
             throw new MatchRejection(Error("LIMIT.INVOICE_PRICE_DIFFERENCE_NOT_BUILT", "P4", "/lines", ("reason", "the GR/IR lines of the credit do not net to zero")));
         (long headSeq, byte[] headHash, _) = await CommandSupport.LockOrCreateHeadAsync(tx, tenantId, companyId, ClearingHash2.ChainType, "", LedgerHash2.Genesis(tenantId, companyId, ClearingHash2.ChainType, ""), ct);
         DateTime at = DateTime.UtcNow;
@@ -425,10 +434,28 @@ public sealed partial class PurchaseInvoiceCommands
         string baseKey = ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey;
         CommandContext cctx = ctx with { IdempotencyKey = $"{baseKey}#C{number}" };
         string matchingRef = creditId.ToString("D");
+        var synthetic = new PostClearingRequest(companyId, account, null, date, "AUTO_MATCH", matchingRef, null, []);
+        ClearingPoster.Built? difference = null;
+        if (fxDifference)
+        {
+            var companyRow = (await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, companyId, ct))!;
+            Guid ledgerId = await ClearingPoster.ReadDefaultLedgerAsync(tx, tenantId, companyId, ct) ?? Guid.Empty;
+            var differenceSeries = await JournalDocumentPoster.ReadSeriesAsync(tx, tenantId, companyId, ClearingPoster.DifferenceType, date, ledgerId, ct);
+            long? lastNumber = differenceSeries is null ? null : await ClearingPoster.LockCounterAsync(tx, tenantId, companyId, differenceSeries.SeriesId, credit.FiscalYear, ct);
+            if (differenceSeries is null || lastNumber is null)
+                throw new MatchRejection(Error("SERIES.NO_ASSIGNMENT", "P2", "/lines", ("document_type", ClearingPoster.DifferenceType), ("posting_date", date), ("reason", "the exchange difference of a foreign-currency return credit")));
+            (long ledgerSeq, byte[] ledgerHash) = await ClearingPoster.LockLedgerHeadAsync(tx, tenantId, companyId, ledgerId, ct);
+            var period = await JournalDocumentPoster.CheckPeriodAsync(tx, tenantId, companyId, date, ctx, true, ct);
+            if (period.Errors.Count > 0) throw new MatchRejection(period.Errors[0]);
+            difference = await ClearingPoster.BuildDifferenceAsync(tx, tenantId, cctx, synthetic, companyRow, ledgerId, differenceSeries, (int)lastNumber.Value, ledgerSeq, ledgerHash, period,
+                [credit.TransactionCurrency], resLc, resGc, resRc, at, ct);
+            if (difference.Errors.Count > 0) throw new MatchRejection(difference.Errors[0]);
+            items.Add((difference.DocumentId, difference.Offset!.LineNo, difference.Offset.CurrencyTc, 0m, difference.Offset.Lc, difference.Offset.Gc, difference.Offset.Rc));
+        }
         var body = new Dictionary<string, object?>
         {
             ["clearing_id"] = clearingId, ["clearing_type"] = "CLEAR", ["clearing_date"] = date, ["fiscal_year"] = credit.FiscalYear, ["fiscal_period"] = credit.FiscalPeriod, ["cleared_at"] = at,
-            ["account_id"] = account, ["partner_id"] = null, ["document_id"] = null, ["reset_of_clearing_id"] = null, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef,
+            ["account_id"] = account, ["partner_id"] = null, ["document_id"] = difference?.DocumentId, ["reset_of_clearing_id"] = null, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef,
             ["source_system"] = ctx.SourceSystem, ["idempotency_key"] = cctx.IdempotencyKey, ["command_name"] = CreditCommandName, ["cleared_by"] = ctx.Actor, ["correlation_id"] = ctx.CorrelationId
         };
         var itemRows = items.Select((i, k) => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
@@ -436,12 +463,12 @@ public sealed partial class PurchaseInvoiceCommands
             ["tenant_id"] = tenantId, ["company_id"] = companyId, ["clearing_id"] = clearingId, ["item_no"] = k + 1, ["clearing_date"] = date, ["open_item_document_id"] = i.Doc, ["open_item_line_no"] = i.Line,
             ["currency_tc"] = i.Currency, ["cleared_amount_tc"] = i.Tc, ["cleared_amount_lc"] = i.Lc, ["cleared_amount_gc"] = i.Gc, ["cleared_amount_rc"] = i.Rc
         }).ToList();
-        byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, headHash, body, ClearingHash2.ItemsDigest(itemRows), null);
-        var synthetic = new PostClearingRequest(companyId, account, null, date, "AUTO_MATCH", matchingRef, null, []);
-        await ClearingPoster.InsertClearingAsync(tx, tenantId, synthetic, cctx, clearingId, null, seq, credit.FiscalYear, credit.FiscalPeriod, at, headHash, rowHash, "CLEAR", null, CreditCommandName, ct);
+        byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, headHash, body, ClearingHash2.ItemsDigest(itemRows), difference?.RowHash);
+        await ClearingPoster.InsertClearingAsync(tx, tenantId, synthetic, cctx, clearingId, difference?.DocumentId, seq, credit.FiscalYear, credit.FiscalPeriod, at, headHash, rowHash, "CLEAR", null, CreditCommandName, ct);
         for (int k = 0; k < items.Count; k++)
             await ClearingPoster.InsertItemAsync(tx, tenantId, synthetic, clearingId, k + 1, items[k].Doc, items[k].Line, items[k].Currency, items[k].Tc, items[k].Lc, items[k].Gc, items[k].Rc, ct);
-        foreach (var i in items.Where(x => x.Doc == credit.DocumentId))
+        // the credit lines and the offset line of the difference document are open items that are created already cleared
+        foreach (var i in items.Where(x => x.Doc == credit.DocumentId || x.Doc == difference?.DocumentId))
             await ClearingPoster.UpdateOpenItemAsync(tx, tenantId, companyId, i.Doc, i.Line, clearingId, "CLEARED", i.Tc, i.Lc, i.Gc, i.Rc, ct);
         foreach (var r in returnItems.GroupBy(x => (x.Doc, x.Line)))
         {
@@ -474,7 +501,7 @@ public sealed partial class PurchaseInvoiceCommands
     /// </summary>
     private static async Task<CommandError?> PlanReturnCreditAsync(
         TenantTransaction tx, Guid tenantId, Guid companyId, Guid invoiceId, CreditWork w, string path, Dictionary<(Guid, int), decimal> runningReturn, Dictionary<(Guid, int), decimal> runningQuantity,
-        Dictionary<Guid, (decimal Qty, decimal Value)> costRead, int lcScale, CancellationToken ct)
+        Dictionary<Guid, (decimal Qty, decimal Value)> costRead, int lcScale, int? localScaleOfForeign, CancellationToken ct)
     {
         PurchaseCreditLineInput l = w.Input;
         Guid returnId = l.ReturnId!.Value; int returnLine = l.ReturnLineNo!.Value; decimal q = l.Quantity!.Value;
@@ -515,9 +542,19 @@ public sealed partial class PurchaseInvoiceCommands
         int? itemLine = await FindGrIrItemAsync(tx, tenantId, companyId, new ReceiptLine(Guid.Empty, 0, 0m, null, stockDocument, stockLine, default), journal, ct);
         Residual? residual = itemLine is null ? null : await ReadResidualAsync(tx, tenantId, companyId, journal, itemLine.Value, w.Line.ItemGroup, w.Line.Warehouse, w.Line.ItemId, false, ct);
         if (residual is null || residual.Account != w.Account) return Error("ORDER.GRIR_ITEM_INVALID", "P4", path + "/return_id", ("reason", "the GR/IR debit of the return is not open"));
-        var (_, lineLc, _, _) = await ReadLineAmountsAsync(tx, tenantId, companyId, journal, itemLine!.Value, ct);
+        var (lineTc, lineLc, lineGc, lineRc) = await ReadLineAmountsAsync(tx, tenantId, companyId, journal, itemLine!.Value, ct);
         bool completes = creditedOfReturn + runningOfReturn + q == returnedQuantity;
-        decimal share = completes ? residual.Lc : Math.Min(residual.Lc, Math.Round(lineLc * q / returnedQuantity, lcScale, MidpointRounding.AwayFromZero));
+        decimal share;
+        if (localScaleOfForeign is { } localScale)
+        {
+            // a return in a foreign currency: the share in the transaction currency, and what it is worth in local, group and reporting currency (the debit item is at the book value)
+            decimal fraction = q / returnedQuantity;
+            share = completes ? residual.Tc : Math.Min(residual.Tc, Math.Round(lineTc * fraction, lcScale, MidpointRounding.AwayFromZero));
+            w.ReturnShareLc = completes ? residual.Lc : Math.Min(residual.Lc, Math.Round(lineLc * fraction, localScale, MidpointRounding.AwayFromZero));
+            w.ReturnShareGc = completes ? residual.Gc : Math.Round(lineGc * fraction, 2, MidpointRounding.AwayFromZero);
+            w.ReturnShareRc = lineRc is null ? null : completes ? residual.Rc : Math.Round(lineRc.Value * fraction, 2, MidpointRounding.AwayFromZero);
+        }
+        else share = completes ? residual.Lc : Math.Min(residual.Lc, Math.Round(lineLc * q / returnedQuantity, lcScale, MidpointRounding.AwayFromZero));
         runningReturn[(returnId, returnLine)] = runningOfReturn + q;
         runningQuantity[(invoiceId, l.InvoiceLineNo)] = runningOfInvoice + q;
         w.Quantity = q; w.ReturnJournal = journal; w.ReturnItemLine = itemLine.Value; w.ReturnShare = share;

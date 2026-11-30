@@ -1507,7 +1507,22 @@ public class FulfilmentTests
             await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
         Assert.Equal((560m, 140m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr),
             await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED' and document_id in (select journal_document_id from core.purchase_invoice where tenant_id = @t and invoice_kind in ('CREDIT_NOTE', 'REVERSAL'))")));
-// the return is reversed at its own values: stock and GR/IR back where they were        var unreturned = await new ReturnCommands(t.App).ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "rpr", "purchase.return"), new(t.CompanyId, returned.Value!.DocumentId, "CORRECTION"));        Assert.True(unreturned.Status == CommandStatus.Ok, Describe(unreturned));        Assert.Equal((700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+
+        // the return is reversed at its own values: stock and GR/IR back where they were
+        var unreturned = await new ReturnCommands(t.App).ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "rpr", "purchase.return"), new(t.CompanyId, returned.Value!.DocumentId, "CORRECTION"));
+        Assert.True(unreturned.Status == CommandStatus.Ok, Describe(unreturned));
+        Assert.Equal((700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+
+        // a second return of 2 units and its return credit of 20 USD at 7.6: the credit clears the debit item of the return (20 USD, 140 DKK at the book value) and the 12 DKK to 152 is the exchange difference
+        var second = await new ReturnCommands(t.App).PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr2", "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", m.DocumentId, 1, 2, "C62", "DAMAGED")]));
+        Assert.True(second.Status == CommandStatus.Ok, Describe(second));
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-27', 7.6), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-27', 0.9)");
+        var returnCredit = await new PurchaseInvoiceCommands(t.App).PostCreditNoteAsync(t.TenantId, Ctx(s, "rcr", "purchase.invoice"),
+            new(t.CompanyId, invoiced.Value!.PurchaseInvoiceId, "RETURN", "CN-RET", new DateOnly(2026, 3, 27), 25, "RETURNED",
+                [new PurchaseCreditLineInput("C1", 1, 20, 5, ReturnId: second.Value!.DocumentId, ReturnLineNo: 1, Quantity: 2)]));
+        Assert.True(returnCredit.Status == CommandStatus.Ok, Describe(returnCredit));
+        Assert.Equal((560m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
         foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
