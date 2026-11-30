@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bt Supplier invoice for stock in a foreign currency (F-IMPL-114, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bs, 03, 3.1 and 11, 7.2. No migration.
+
+1. **Built.** A supplier invoice in a foreign currency that is matched THREE_WAY to receipts valued in the same currency (an invoice at the rate of its date): the match difference is worked out in the invoice currency and valued at the rate of the invoice date; the GR/IR clearing nets to zero in the transaction currency and the residual in local, group and reporting currency is posted as the realised exchange difference (the difference document of 03, 3.1, with the offset line on the GR/IR account cleared by the clearing).
+2. **Choices.** The invoice is refused with `LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT` for a receipt whose GR/IR item is in another currency. The reversal of such an invoice is refused (the clearing has a difference document, the cost adjustment would be valued in the invoice currency).
+3. **Not built.** Two-way and dropship lines, landed cost and credit notes for stock in a foreign currency, the reversal of an invoice with a realised difference, `gr-ir:write-off` of foreign-currency items.
+
 ### 13.2bs Receipts in a foreign currency (F-IMPL-113, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 10, 4.2, 7, 11, 7.1 and 13.2bn. No migration.

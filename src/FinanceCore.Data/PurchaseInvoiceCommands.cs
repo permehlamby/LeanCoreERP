@@ -46,6 +46,11 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
     {
         /// <summary>The receipt value of the link, the difference to the invoice value and its parts on hand and consumed (local currency), and where the on-hand part goes (7.2).</summary>
         public decimal ReceiptLc { get; set; }
+        /// <summary>The receipt value and the price difference parts in the transaction currency and in local currency (a foreign-currency invoice: the difference is worked out in the invoice currency, its local value is at the rate of the invoice date).</summary>
+        public decimal ReceiptTc { get; set; }
+        public decimal DiffLc { get; set; }
+        public decimal OnHandLc { get; set; }
+        public decimal ConsumedLc { get; set; }
         public decimal Diff { get; set; }
         public decimal OnHand { get; set; }
         public decimal Consumed { get; set; }
@@ -328,8 +333,8 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         if (errors.Count > 0) return CommandResult<PurchaseInvoiceResult>.Rejected(errors);
         // 7.2, A2: an invoice is in the order currency and the rate of the invoice date applies through the pipeline. A stock line or a LANDED_COST charge needs the stock valuation in a foreign
         // currency (10, 4.2: the receipt and the GR/IR item in the transaction currency, the realised difference at the clearing), which is not built.
-        if (currency != company.LocalCurrency && (work.Any(w => w.Stock) || (req.Charges ?? []).Any(c => c.Treatment == "LANDED_COST")))
-            return Reject(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/currency", ("currency", currency), ("local_currency", company.LocalCurrency), ("reason", "a stock line or a landed cost charge in a foreign currency")));
+        if (currency != company.LocalCurrency && (work.Any(w => w.Stock && (w.MatchMode == "TWO_WAY" || w.Links.Any(k => k.Receipt is null || k.Dropship))) || (req.Charges ?? []).Any(c => c.Treatment == "LANDED_COST")))
+            return Reject(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/currency", ("currency", currency), ("local_currency", company.LocalCurrency), ("reason", "a line that waits for its receipt, a dropship line or a landed cost charge in a foreign currency")));
 
         // the receipt value R of every link, from the GR/IR items as they stand now (read again under the locks, in the callbacks below), and the difference to the invoice value (7.2)
         var plan = new MatchPlan();
@@ -340,18 +345,35 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             var located = await LocateItemsAsync(tx, tenantId, companyId, work, ct);
             var items = await ReadItemsAsync(tx, tenantId, companyId, located, false, ct);
             await ComputeSharesAsync(tx, tenantId, companyId, work, located, items, plan, ct);
+            // a foreign-currency invoice (10, 4.2; 11, 7.2): the GR/IR items must be in the invoice currency, the difference is worked out in it and valued at the rate of the invoice date
+            decimal invoiceRate = 1m; int localScale = lcScale;
+            if (currency != company.LocalCurrency)
+            {
+                if (items.Values.Any(i => i.Currency != currency))
+                    return Reject(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/currency", ("currency", currency), ("reason", "a receipt whose GR/IR item is in another currency than the invoice")));
+                var rateErrors = new List<CommandError>();
+                invoiceRate = (await JournalDocumentPoster.LookupRateAsync(tx, tenantId, currency, company.LocalCurrency, postingDate, await JournalDocumentPoster.ReadFallbackDaysAsync(tx, tenantId, ct),
+                    await JournalDocumentPoster.ReadPivotAsync(tx, tenantId, ct), [], [], rateErrors, "local", ct)).Value;
+                if (rateErrors.Count > 0) return Reject(rateErrors[0]);
+                localScale = await ScaleOfAsync(tx, company.LocalCurrency, ct);
+            }
+            decimal ToLocal(decimal tc) => currency == company.LocalCurrency ? tc : PostingRules.Round(tc * invoiceRate, localScale);
             foreach (Work w in work.Where(x => x.Matched))
                 foreach (Link k in w.Received)
                 {
                     k.ReceiptLc = -plan.Shares[k].Lc;
-                    k.Diff = k.Net - k.ReceiptLc;
+                    k.ReceiptTc = -plan.Shares[k].Tc;
+                    // the receipt value in the invoice currency: its transaction amount (a local invoice: the local amount, as before)
+                    k.Diff = k.Net - (currency == company.LocalCurrency ? k.ReceiptLc : k.ReceiptTc);
+                    k.DiffLc = ToLocal(k.Diff);
                     if (k.Diff == 0m) continue;
                     // a dropship match has no stock: the whole difference is cost of goods sold (7.2, the dropship part)
-                    if (k.Dropship) { k.OnHand = 0m; k.Consumed = k.Diff; continue; }
+                    if (k.Dropship) { k.OnHand = 0m; k.Consumed = k.Diff; k.ConsumedLc = k.DiffLc; continue; }
                     if (!costRead.TryGetValue(w.Line.ItemId, out var cs)) costRead[w.Line.ItemId] = cs = await CostBalanceAsync(tx, tenantId, companyId, w.Line.ItemId, ct);
                     decimal onHandQuantity = Math.Min(k.BaseQuantity, cs.Qty);
                     k.OnHand = Math.Round(k.Diff * onHandQuantity / k.BaseQuantity, lcScale, MidpointRounding.AwayFromZero);
                     k.Consumed = k.Diff - k.OnHand;
+                    k.OnHandLc = ToLocal(k.OnHand); k.ConsumedLc = ToLocal(k.Consumed);
                     if (k.OnHand == 0m) continue;
                     var place = await MovementPlaceAsync(tx, tenantId, companyId, k.Receipt!, ct);
                     if (place is null) { errors.Add(Error("MATCH.NO_RECEIPT", "P2", $"/lines/{w.Index}", ("reason", "the movement of the receipt line is not found"))); continue; }
@@ -437,8 +459,8 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                         ["line_no"] = linkRows.Count + 1, ["line_kind"] = "MATCHED", ["purchase_order_id"] = w.Direct ? null : w.Input.PurchaseOrderId, ["purchase_order_line_no"] = w.Direct ? null : w.Input.PurchaseOrderLineNo,
                         ["receipt_id"] = k.Direct || k.Dropship ? null : k.ReceiptId, ["receipt_line_no"] = k.Direct || k.Dropship ? null : k.ReceiptLineNo, ["dropship_confirmation_id"] = k.Dropship ? k.ReceiptId : null, ["stock_document_id"] = k.Direct ? k.ReceiptId : null, ["stock_document_line_no"] = k.Direct ? k.ReceiptLineNo : null, ["base_quantity"] = k.BaseQuantity,
                         ["unit_price"] = w.Input.UnitPrice, ["net_amount"] = k.Net, ["tax_amount"] = w.Links[0] == k ? w.Input.TaxAmount!.Value : 0m, ["order_unit_price"] = w.Direct ? null : w.Line.UnitPrice, ["match_mode_used"] = w.MatchMode,
-                        ["tolerance_used"] = w.MatchMode == "TWO_WAY" ? w.Line.OverTolerancePct : null, ["price_difference_lc"] = k.Diff, ["on_hand_part_lc"] = k.OnHand, ["consumed_part_lc"] = k.Dropship ? 0m : k.Consumed,
-                        ["dropship_part_lc"] = k.Dropship ? k.Diff : 0m, ["unreceived_gr_ir_lc"] = w.Stock && k.Receipt is null ? k.Net : 0m, ["gr_ir_clearing_id"] = k.ReceiptId is null ? null : clearingIds[w.Account], ["tax_code_id"] = code,
+                        ["tolerance_used"] = w.MatchMode == "TWO_WAY" ? w.Line.OverTolerancePct : null, ["price_difference_lc"] = k.DiffLc, ["on_hand_part_lc"] = k.OnHandLc, ["consumed_part_lc"] = k.Dropship ? 0m : k.ConsumedLc,
+                        ["dropship_part_lc"] = k.Dropship ? k.DiffLc : 0m, ["unreceived_gr_ir_lc"] = w.Stock && k.Receipt is null ? k.Net : 0m, ["gr_ir_clearing_id"] = k.ReceiptId is null ? null : clearingIds[w.Account], ["tax_code_id"] = code,
                         ["tax_code_version_id"] = tax?.VersionId, ["tax_date"] = tax?.TaxDate, ["journal_line_no"] = lineNos[w.Index].Main, ["line_ref"] = w.Input.LineRef
                     });
             }
@@ -464,7 +486,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             RejectPartialDeduction(facts, restricted);
             byte[] link = DigestOf(facts);
             if (stockId is null) return link;
-            var adjustments = work.Where(x => x.Matched).SelectMany(w => w.Links.Where(k => k.OnHand != 0m).Select(k => new AdjItem(w.Line.ItemId, k.Warehouse!.Value, k.Location, k.OnHand, w.Input.LineRef))).ToList();
+            var adjustments = work.Where(x => x.Matched).SelectMany(w => w.Links.Where(k => k.OnHand != 0m).Select(k => new AdjItem(w.Line.ItemId, k.Warehouse!.Value, k.Location, k.OnHandLc, w.Input.LineRef, k.OnHand))).ToList();
             stockDraft = await PrepareStockAsync(tx, tenantId, companyId, ctx, stockId.Value, journalId, req.InvoiceDate, postingDate, currency, adjustments, costRead, link, ct);
             return CombinedDigest(link, stockDraft.RowHash);
         }
@@ -618,7 +640,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         await ComputeSharesAsync(tx, tenantId, companyId, work, wanted, items, plan, ct);
         foreach (Work w in work.Where(x => x.Matched))
             foreach (Link k in w.Received)
-                if (-plan.Shares[k].Lc != k.ReceiptLc) throw new MatchRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
+                if (-plan.Shares[k].Lc != k.ReceiptLc || -plan.Shares[k].Tc != k.ReceiptTc) throw new MatchRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
 
         (long headSeq, byte[] headHash, _) = await CommandSupport.LockOrCreateHeadAsync(tx, tenantId, companyId, ClearingHash2.ChainType, "", LedgerHash2.Genesis(tenantId, companyId, ClearingHash2.ChainType, ""), ct);
         DateTime at = DateTime.UtcNow;
@@ -645,9 +667,17 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 PostedLine? adjust = nos.Adjust is { } an ? invoice.Lines.Single(x => x.LineNo == an) : null;
                 // a mixed line (7.2): the part that waits for its receipt stays an open GR/IR debit on the main item, which is cleared only by the value of the received part
                 decimal waiting = w.WaitingNet;
-                if (main.AmountTc - waiting + (adjust?.AmountTc ?? 0m) != sumTc || main.AmountLc - waiting + (adjust?.AmountLc ?? 0m) != sumLc)
+                // a foreign-currency invoice clears equal transaction amounts and differs in local currency: the residual is the realised exchange difference (03, 3.1), posted below
+                bool fx = main.CurrencyLc != invoice.TransactionCurrency;
+                if (main.AmountTc - waiting + (adjust?.AmountTc ?? 0m) != sumTc || (!fx && main.AmountLc - waiting + (adjust?.AmountLc ?? 0m) != sumLc))
                     throw new MatchRejection(Error("LIMIT.INVOICE_PRICE_DIFFERENCE_NOT_BUILT", "P4", $"/lines/{w.Index}", ("invoice_value_lc", main.AmountLc - waiting + (adjust?.AmountLc ?? 0m)), ("receipt_value_lc", sumLc), ("line_ref", w.Input.LineRef)));
                 // the group and reporting amounts of the main item are what is left of the shares after the adjustment line, so the clearing nets to zero in them
+                if (fx)
+                {
+                    invoiceItems.Add((main.LineNo, invoice.TransactionCurrency, main.AmountTc, main.AmountLc, main.AmountGc, main.AmountRc, false));
+                    if (adjust is not null) invoiceItems.Add((adjust.LineNo, invoice.TransactionCurrency, adjust.AmountTc, adjust.AmountLc, adjust.AmountGc, adjust.AmountRc, false));
+                    continue;
+                }
                 invoiceItems.Add((main.LineNo, main.CurrencyLc, main.AmountTc - waiting, main.AmountLc - waiting, sumGc - (adjust?.AmountGc ?? 0m), sumRc is null ? null : sumRc - (adjust?.AmountRc ?? 0m), waiting != 0m));
                 if (adjust is not null) invoiceItems.Add((adjust.LineNo, adjust.CurrencyLc, adjust.AmountTc, adjust.AmountLc, adjust.AmountGc, adjust.AmountRc, false));
             }
@@ -660,10 +690,35 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             foreach (var s in shares.Values.OrderBy(s => s.Item.DocumentId).ThenBy(s => s.Item.LineNo)) all.Add((s.Item.DocumentId, s.Item.LineNo, s.Item.Currency, s.Tc, s.Lc, s.Gc, s.Rc));
             foreach (var ii in invoiceItems.OrderBy(i => i.LineNo)) all.Add((invoice.DocumentId, ii.LineNo, ii.Currency, ii.Tc, ii.Lc, ii.Gc, ii.Rc));
             string matchingRef = invoiceId.ToString("D");
+            var synthetic = new PostClearingRequest(companyId, group.Key, null, date, "AUTO_MATCH", matchingRef, null, []);
+
+            // a foreign-currency match: the items net to zero in the transaction currency and the residual in local, group and reporting currency is the realised exchange difference (03, 3.1),
+            // the difference document of the clearing domain with the FX_REALISED line and the offset line on the GR/IR account, which this clearing clears
+            decimal resLc = all.Sum(x => x.Lc), resGc = all.Sum(x => x.Gc);
+            decimal? resRc = invoice.Lines.Any(l => l.AmountRc is null) ? null : all.Sum(x => x.Rc ?? 0m);
+            if (all.Sum(x => x.Tc) != 0m) throw new MatchRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
+            ClearingPoster.Built? difference = null;
+            if (resLc != 0m || resGc != 0m || resRc is not null and not 0m)
+            {
+                var company = (await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, companyId, ct))!;
+                Guid ledgerId = await ClearingPoster.ReadDefaultLedgerAsync(tx, tenantId, companyId, ct) ?? Guid.Empty;
+                var differenceSeries = await JournalDocumentPoster.ReadSeriesAsync(tx, tenantId, companyId, ClearingPoster.DifferenceType, date, ledgerId, ct);
+                long? lastNumber = differenceSeries is null ? null : await ClearingPoster.LockCounterAsync(tx, tenantId, companyId, differenceSeries.SeriesId, invoice.FiscalYear, ct);
+                if (differenceSeries is null || lastNumber is null)
+                    throw new MatchRejection(Error("SERIES.NO_ASSIGNMENT", "P2", "/lines", ("document_type", ClearingPoster.DifferenceType), ("posting_date", date), ("reason", "the exchange difference of a foreign-currency match")));
+                (long ledgerSeq, byte[] ledgerHash) = await ClearingPoster.LockLedgerHeadAsync(tx, tenantId, companyId, ledgerId, ct);
+                var period = await JournalDocumentPoster.CheckPeriodAsync(tx, tenantId, companyId, date, ctx, true, ct);
+                if (period.Errors.Count > 0) throw new MatchRejection(period.Errors[0]);
+                difference = await ClearingPoster.BuildDifferenceAsync(tx, tenantId, cctx, synthetic, company, ledgerId, differenceSeries, (int)lastNumber.Value, ledgerSeq, ledgerHash, period,
+                    [invoice.TransactionCurrency], resLc, resGc, resRc, at, ct);
+                if (difference.Errors.Count > 0) throw new MatchRejection(difference.Errors[0]);
+                var offsetItem = difference.Offset!;
+                all.Add((difference.DocumentId, offsetItem.LineNo, offsetItem.CurrencyTc, 0m, offsetItem.Lc, offsetItem.Gc, offsetItem.Rc));
+            }
             var body = new Dictionary<string, object?>
             {
                 ["clearing_id"] = clearingId, ["clearing_type"] = "CLEAR", ["clearing_date"] = date, ["fiscal_year"] = invoice.FiscalYear, ["fiscal_period"] = invoice.FiscalPeriod, ["cleared_at"] = at,
-                ["account_id"] = group.Key, ["partner_id"] = null, ["document_id"] = null, ["reset_of_clearing_id"] = null, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef,
+                ["account_id"] = group.Key, ["partner_id"] = null, ["document_id"] = difference?.DocumentId, ["reset_of_clearing_id"] = null, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef,
                 ["source_system"] = ctx.SourceSystem, ["idempotency_key"] = cctx.IdempotencyKey, ["command_name"] = CommandName, ["cleared_by"] = ctx.Actor, ["correlation_id"] = ctx.CorrelationId
             };
             var itemRows = all.Select((i, k) => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
@@ -671,11 +726,16 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 ["tenant_id"] = tenantId, ["company_id"] = companyId, ["clearing_id"] = clearingId, ["item_no"] = k + 1, ["clearing_date"] = date, ["open_item_document_id"] = i.Doc, ["open_item_line_no"] = i.Line,
                 ["currency_tc"] = i.Currency, ["cleared_amount_tc"] = i.Tc, ["cleared_amount_lc"] = i.Lc, ["cleared_amount_gc"] = i.Gc, ["cleared_amount_rc"] = i.Rc
             }).ToList();
-            byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, headHash, body, ClearingHash2.ItemsDigest(itemRows), null);
-            var synthetic = new PostClearingRequest(companyId, group.Key, null, date, "AUTO_MATCH", matchingRef, null, []);
-            await ClearingPoster.InsertClearingAsync(tx, tenantId, synthetic, cctx, clearingId, null, seq, invoice.FiscalYear, invoice.FiscalPeriod, at, headHash, rowHash, "CLEAR", null, CommandName, ct);
+            byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, headHash, body, ClearingHash2.ItemsDigest(itemRows), difference?.RowHash);
+            await ClearingPoster.InsertClearingAsync(tx, tenantId, synthetic, cctx, clearingId, difference?.DocumentId, seq, invoice.FiscalYear, invoice.FiscalPeriod, at, headHash, rowHash, "CLEAR", null, CommandName, ct);
             for (int k = 0; k < all.Count; k++)
                 await ClearingPoster.InsertItemAsync(tx, tenantId, synthetic, clearingId, k + 1, all[k].Doc, all[k].Line, all[k].Currency, all[k].Tc, all[k].Lc, all[k].Gc, all[k].Rc, ct);
+            if (difference is not null)
+            {
+                // the offset line of the difference document is an open item that is created already cleared
+                var offsetItem = difference.Offset!;
+                await ClearingPoster.UpdateOpenItemAsync(tx, tenantId, companyId, difference.DocumentId, offsetItem.LineNo, clearingId, "CLEARED", 0m, offsetItem.Lc, offsetItem.Gc, offsetItem.Rc, ct);
+            }
             foreach (var s in shares.Values)
             {
                 var total = plan.Cleared[(s.Item.DocumentId, s.Item.LineNo)];

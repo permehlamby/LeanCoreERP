@@ -1445,7 +1445,7 @@ public class FulfilmentTests
     }
 
     [Fact]
-    public async Task AReceiptOfAForeignCurrencyPurchaseOrderIsValuedInTheOrderCurrencyAndItsReturnAndInvoiceAreNotBuilt()
+    public async Task AReceiptOfAForeignCurrencyPurchaseOrderIsInvoicedAtTheInvoiceRateAndTheDifferenceIsRealised()
     {
         var s = await SetupAsync();
         var t = s.T;
@@ -1468,15 +1468,24 @@ public class FulfilmentTests
             await t.ScalarAsync<string>($"select currency from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'"),
             await t.ScalarAsync<decimal>($"select unit_price from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'")));
 
-        // the invoice of stock in a foreign currency and the return of such a receipt are not built, the reversal is
-        Assert.Equal(["LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
-            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 125, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 10, 100, pur.Code, 25)]))));
+        // the return of such a receipt is not built
         Assert.Equal(["LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new ReturnCommands(t.App).PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr1", "purchase.return"),
             new(t.CompanyId, new DateOnly(2026, 3, 12), [new("R1", m.DocumentId, 1, 2, "C62", "DAMAGED")]))));
-        var rev = await s.Cmds.ReverseReceiptAsync(t.TenantId, Ctx(s, "rr1", "purchase.receive"), new(t.CompanyId, m.DocumentId, "CORRECTION"));
-        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
-        Assert.Equal((0m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
-        foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT" })
+
+        // the invoice at the rate of its date (7.2 against 7.0): the GR/IR item is cleared and the 20 DKK difference is the realised exchange difference, not a price difference
+        Guid clrSeries = Guid.NewGuid();
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-20', 7.2), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-20', 0.9); " +
+            "insert into core.number_series (tenant_id, company_id, series_id, series_code, prefix, include_fiscal_year, separator, number_length, is_legal) values (@t, @c, @s, 'GL-CLR', 'CL', true, '-', 6, true); " +
+            "insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) values (@t, @c, 'CLEARING', @s, date '2026-01-01', 'test'); " +
+            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s, 2026, 0)", ("c", t.CompanyId), ("s", clrSeries));
+        var invoiced = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 125, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 10, 100, pur.Code, 25)]));
+        Assert.True(invoiced.Status == CommandStatus.Ok, Describe(invoiced));
+        Assert.Equal((700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.clearing where tenant_id = @t and document_id is not null and clearing_method = 'AUTO_MATCH'"));
+        Assert.Equal(["LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new PurchaseInvoiceCommands(t.App).ReverseAsync(t.TenantId, Ctx(s, "ri1", "purchase.invoice"),
+            new(t.CompanyId, invoiced.Value!.PurchaseInvoiceId, "CORRECTION"))));
+        foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
             Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));

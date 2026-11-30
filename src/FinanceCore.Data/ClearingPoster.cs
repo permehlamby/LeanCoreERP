@@ -359,8 +359,8 @@ public sealed partial class ClearingPoster(NpgsqlDataSource source)
     // ---------------------------------------------------------------------------------------------------------
     // The difference document (03, 3.1)
     // ---------------------------------------------------------------------------------------------------------
-    private sealed record DifferenceItem(int LineNo, string CurrencyTc, decimal Lc, decimal Gc, decimal? Rc);
-    private sealed record Built(List<CommandError> Errors, Guid DocumentId, string Number, byte[] RowHash, DifferenceItem? Offset);
+    internal sealed record DifferenceItem(int LineNo, string CurrencyTc, decimal Lc, decimal Gc, decimal? Rc);
+    internal sealed record Built(List<CommandError> Errors, Guid DocumentId, string Number, byte[] RowHash, DifferenceItem? Offset);
 
     /// <summary>
     /// Posts the document of type CLEARING with two lines: FX_REALISED on the account of the role of that name, with the residual of the
@@ -368,7 +368,7 @@ public sealed partial class ClearingPoster(NpgsqlDataSource source)
     /// rate 1 (02, 5.2, D9). The transaction currency of the document is the one of the items, or the local currency when they differ.
     /// The offset line gets its open item row, which the caller then clears.
     /// </summary>
-    private static async Task<Built> BuildDifferenceAsync(
+    internal static async Task<Built> BuildDifferenceAsync(
         TenantTransaction tx, Guid tenantId, CommandContext ctx, PostClearingRequest req, JournalDocumentPoster.CompanyRow company, Guid ledgerId,
         JournalDocumentPoster.SeriesRow? series, int lastNumber, long ledgerSeq, byte[] ledgerHash, JournalDocumentPoster.PeriodCheck period,
         string[] itemCurrencies, decimal resLc, decimal resGc, decimal? resRc, DateTime postedAt, CancellationToken ct)

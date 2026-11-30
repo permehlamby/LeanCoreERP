@@ -102,6 +102,17 @@ public sealed partial class PurchaseInvoiceCommands
                         if (!r.IsDBNull(19) && !clearings.Contains(r.GetGuid(19))) clearings.Add(r.GetGuid(19));
                     }
                 }
+                // the reversal of a foreign-currency stock invoice (the cost adjustment valued in the invoice currency, a clearing with a realised difference document) is not built
+                var localCompany = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, req.CompanyId, token);
+                bool hasDifference = false;
+                if (clearings.Count > 0)
+                    await using (var cmd = tx.Command("select exists (select 1 from core.clearing where tenant_id = @t and company_id = @c and clearing_id = any(@ids) and document_id is not null)"))
+                    {
+                        cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("ids", clearings.ToArray());
+                        hasDifference = (bool)(await cmd.ExecuteScalarAsync(token))!;
+                    }
+                if (hasDifference || (originalStockId is not null && localCompany is not null && currency != localCompany.LocalCurrency))
+                    return Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/purchase_invoice_id", ("currency", currency), ("reason", "the reversal of a foreign-currency stock invoice"));
                 // position 1 of the lock order: the order rows, sorted
                 await using (var cmd = tx.Command(
                     "select purchase_order_id from core.purchase_order where tenant_id = @t and company_id = @c and purchase_order_id = any(@ids) order by purchase_order_id for update"))

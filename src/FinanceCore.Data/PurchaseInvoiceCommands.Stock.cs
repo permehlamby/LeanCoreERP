@@ -20,7 +20,7 @@ public sealed partial class PurchaseInvoiceCommands
     private const string StockSeriesKey = "STOCK_DOC_COST_ADJUSTMENT";
 
     /// <summary>One COST_ADJUST line to post: the item, where its stock is, the on-hand part (signed) and the line reference of the invoice or credit line.</summary>
-    private sealed record AdjItem(Guid Item, Guid Warehouse, Guid? Location, decimal OnHand, string LineRef);
+    private sealed record AdjItem(Guid Item, Guid Warehouse, Guid? Location, decimal OnHand, string LineRef, decimal? OnHandTc = null);
 
     private sealed record StockDraft(
         Guid StockId, Guid JournalId, long ChainSeq, byte[] Prev, byte[] RowHash, long SequenceNo, string Number, int FiscalYear, int PeriodNo, bool SoftOverride, Guid SeriesId, DateTime At,
@@ -120,7 +120,7 @@ public sealed partial class PurchaseInvoiceCommands
                     ["tenant_id"] = tenantId, ["company_id"] = companyId, ["stock_document_id"] = stockId, ["line_no"] = movements.Count + 1, ["chain_seq"] = chainSeq, ["movement_type"] = "COST_ADJUST",
                     ["cost_source"] = "INVOICE", ["valuation_ref_document_id"] = null, ["valuation_ref_line_no"] = null, ["posting_date"] = postingDate, ["item_id"] = k.Item,
                     ["warehouse_id"] = k.Warehouse, ["location_id"] = k.Location, ["tracking_id"] = null, ["stock_status"] = "AVAILABLE", ["quantity"] = 0m, ["unit_code"] = baseUnit, ["base_quantity"] = 0m,
-                    ["value_lc"] = k.OnHand, ["unit_cost_lc"] = null, ["value_tc"] = k.OnHand, ["currency_tc"] = currency, ["cost_warehouse_id"] = null, ["cost_qty_after"] = costQty,
+                    ["value_lc"] = k.OnHand, ["unit_cost_lc"] = null, ["value_tc"] = k.OnHandTc ?? k.OnHand, ["currency_tc"] = currency, ["cost_warehouse_id"] = null, ["cost_qty_after"] = costQty,
                     ["cost_value_after_lc"] = costValue, ["stock_qty_after"] = stockQty, ["lot_expired"] = false, ["count_ref"] = null, ["expected_book_quantity"] = null,
                     ["source_line_ref"] = k.LineRef, ["reversal_of_line_no"] = null
                 });
