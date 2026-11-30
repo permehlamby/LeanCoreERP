@@ -37,10 +37,10 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
 
     private sealed record OrderLine(
         Guid OrderId, int LineNo, Guid ItemId, string ItemType, decimal BaseQuantity, decimal UnitPrice, decimal PriceUnitQuantity, decimal DiscountPct, Guid? TaxClassId, Guid? Warehouse,
-        string Origin, string Destination, string MatchMode, decimal OverTolerancePct, string LineStatus, Guid ItemGroup, string UnitCode, decimal Quantity);
+        string Origin, string Destination, string MatchMode, decimal OverTolerancePct, string LineStatus, Guid ItemGroup, string UnitCode, decimal Quantity, bool Dropship = false);
 
     /// <summary>A receipt line: of a purchase receipt, or (Direct) a receipt movement of a stock document posted without an order (D3), whose id and line then take the place of the receipt id and line number.</summary>
-    private sealed record ReceiptLine(Guid ReceiptId, int LineNo, decimal BaseQuantity, decimal? ValueLc, Guid? StockDocumentId, int? StockDocumentLineNo, DateOnly ReceiptDate, bool Direct = false, bool CoverageInBase = false, Guid? Supplier = null);
+    private sealed record ReceiptLine(Guid ReceiptId, int LineNo, decimal BaseQuantity, decimal? ValueLc, Guid? StockDocumentId, int? StockDocumentLineNo, DateOnly ReceiptDate, bool Direct = false, bool CoverageInBase = false, Guid? Supplier = null, bool Dropship = false, Guid? JournalId = null, int? ItemLine = null);
 
     private sealed class Link(Guid? receiptId, int? receiptLineNo, decimal baseQuantity, decimal net, ReceiptLine? receipt)
     {
@@ -52,6 +52,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         public Guid? Warehouse { get; set; }
         public Guid? Location { get; set; }
         public bool Direct => Receipt?.Direct == true;
+        public bool Dropship => Receipt?.Dropship == true;
         public Guid? ReceiptId { get; } = receiptId;
         public int? ReceiptLineNo { get; } = receiptLineNo;
         public decimal BaseQuantity { get; } = baseQuantity;
@@ -234,12 +235,15 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             if (ol is null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/purchase_order_line_no", ("line_no", l.PurchaseOrderLineNo))); continue; }
             if (ol.LineStatus == "CANCELLED") { errors.Add(Error("ORDER.LINE_NOT_OPEN", "P2", p + "/purchase_order_line_no", ("line_no", l.PurchaseOrderLineNo), ("status", ol.LineStatus))); continue; }
             bool stock = ol.ItemType == "GOODS";
-            string mode = stock ? ol.MatchMode : "TWO_WAY";
+            // a purchase line that is linked to a dropship sales line is received by its confirmations: it is matched to them as a THREE_WAY line (6.6, 7.2)
+            bool dropship = ol.Dropship && directReceipt is null;
+            string mode = dropship ? "THREE_WAY" : stock ? ol.MatchMode : "TWO_WAY";
             if (stock && mode == "TWO_WAY" && directReceipt is null && !allowBeforeReceipt) { errors.Add(Error("MATCH.TWO_WAY_NOT_ALLOWED", "P2", p + "/purchase_order_line_no", ("line_no", l.PurchaseOrderLineNo))); continue; }
             if (!stock && l.ReceiptLineRefs is { Count: > 0 }) { errors.Add(Error("MATCH.NO_RECEIPT", "P2", p + "/receipt_line_refs", ("reason", "a service or non-stock line is not matched to a receipt line"))); continue; }
 
             var key = directReceipt is null ? (l.PurchaseOrderId, l.PurchaseOrderLineNo) : (directReceipt.ReceiptId, directReceipt.LineNo);
-            decimal received = directReceipt is not null ? directReceipt.BaseQuantity : await SumAsync(tx,
+            decimal received = directReceipt is not null ? directReceipt.BaseQuantity : dropship ? await SumAsync(tx,
+                "select coalesce(sum(base_quantity), 0) from core.dropship_confirmation where tenant_id = @t and company_id = @c and purchase_order_id = @o and purchase_order_line_no = @n and status = 'posted' and reversal_of_confirmation_id is null", tenantId, companyId, key, ct) : await SumAsync(tx,
                 "select coalesce(sum(x.base_quantity), 0) from core.purchase_receipt_line x join core.purchase_receipt h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.receipt_id = x.receipt_id " +
                 "where x.tenant_id = @t and x.company_id = @c and x.purchase_order_id = @o and x.purchase_order_line_no = @n and h.status = 'posted' and h.reversal_of_receipt_id is null", tenantId, companyId, key, ct);
             decimal returned = directReceipt is not null ? 0m : await SumAsync(tx,
@@ -274,7 +278,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             var links = new List<Link>();
             if (stock && !waiting)
             {
-                var candidates = directReceipt is not null ? [directReceipt] : await ReadReceiptLinesAsync(tx, tenantId, companyId, l.PurchaseOrderId, l.PurchaseOrderLineNo, ct);
+                var candidates = directReceipt is not null ? [directReceipt] : dropship ? await ReadDropshipConfirmationsAsync(tx, tenantId, companyId, l.PurchaseOrderId, l.PurchaseOrderLineNo, ct) : await ReadReceiptLinesAsync(tx, tenantId, companyId, l.PurchaseOrderId, l.PurchaseOrderLineNo, ct);
                 if (l.ReceiptLineRefs is { Count: > 0 } named)
                 {
                     var byKey = candidates.ToDictionary(c => (c.ReceiptId, c.LineNo));
@@ -291,7 +295,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 decimal left = baseQty;
                 foreach (ReceiptLine c in candidates)
                 {
-                    decimal already = await InvoicedByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, c.Direct, ct) + (c.Direct || c.CoverageInBase ? 0m : await CoveredByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, ct)) + receiptRunning.GetValueOrDefault((c.ReceiptId, c.LineNo));
+                    decimal already = await InvoicedByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, c.Direct, ct, c.Dropship) + (c.Direct || c.Dropship || c.CoverageInBase ? 0m : await CoveredByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, ct)) + receiptRunning.GetValueOrDefault((c.ReceiptId, c.LineNo));
                     decimal take = Math.Min(left, Math.Max(0m, c.BaseQuantity - already));
                     if (take <= 0m) continue;
                     receiptRunning[(c.ReceiptId, c.LineNo)] = receiptRunning.GetValueOrDefault((c.ReceiptId, c.LineNo)) + take;
@@ -315,7 +319,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             }
             else links.Add(new Link(null, null, baseQty, l.NetAmount, null));
 
-            string role = stock ? "GR_IR" : "PURCHASE_EXPENSE";
+            string role = stock ? (dropship ? "DROPSHIP_CLEARING" : "GR_IR") : "PURCHASE_EXPENSE";
             var account = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, role, ol.ItemGroup, ol.Warehouse, stock ? null : supplier, ol.ItemId, postingDate, ct);
             if (account is null) { errors.Add(Error("ORDER.ACCOUNT_DETERMINATION_MISSING", "P5", p, ("role_code", role), ("item_id", ol.ItemId))); continue; }
             running[key] = running.GetValueOrDefault(key) + baseQty;
@@ -342,6 +346,8 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                     k.ReceiptLc = -plan.Shares[k].Lc;
                     k.Diff = k.Net - k.ReceiptLc;
                     if (k.Diff == 0m) continue;
+                    // a dropship match has no stock: the whole difference is cost of goods sold (7.2, the dropship part)
+                    if (k.Dropship) { k.OnHand = 0m; k.Consumed = k.Diff; continue; }
                     if (!costRead.TryGetValue(w.Line.ItemId, out var cs)) costRead[w.Line.ItemId] = cs = await CostBalanceAsync(tx, tenantId, companyId, w.Line.ItemId, ct);
                     decimal onHandQuantity = Math.Min(k.BaseQuantity, cs.Qty);
                     k.OnHand = Math.Round(k.Diff * onHandQuantity / k.BaseQuantity, lcScale, MidpointRounding.AwayFromZero);
@@ -429,10 +435,10 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                     linkRows.Add(new Dictionary<string, object?>
                     {
                         ["line_no"] = linkRows.Count + 1, ["line_kind"] = "MATCHED", ["purchase_order_id"] = w.Direct ? null : w.Input.PurchaseOrderId, ["purchase_order_line_no"] = w.Direct ? null : w.Input.PurchaseOrderLineNo,
-                        ["receipt_id"] = k.Direct ? null : k.ReceiptId, ["receipt_line_no"] = k.Direct ? null : k.ReceiptLineNo, ["stock_document_id"] = k.Direct ? k.ReceiptId : null, ["stock_document_line_no"] = k.Direct ? k.ReceiptLineNo : null, ["base_quantity"] = k.BaseQuantity,
+                        ["receipt_id"] = k.Direct || k.Dropship ? null : k.ReceiptId, ["receipt_line_no"] = k.Direct || k.Dropship ? null : k.ReceiptLineNo, ["dropship_confirmation_id"] = k.Dropship ? k.ReceiptId : null, ["stock_document_id"] = k.Direct ? k.ReceiptId : null, ["stock_document_line_no"] = k.Direct ? k.ReceiptLineNo : null, ["base_quantity"] = k.BaseQuantity,
                         ["unit_price"] = w.Input.UnitPrice, ["net_amount"] = k.Net, ["tax_amount"] = w.Links[0] == k ? w.Input.TaxAmount!.Value : 0m, ["order_unit_price"] = w.Direct ? null : w.Line.UnitPrice, ["match_mode_used"] = w.MatchMode,
-                        ["tolerance_used"] = w.MatchMode == "TWO_WAY" ? w.Line.OverTolerancePct : null, ["price_difference_lc"] = k.Diff, ["on_hand_part_lc"] = k.OnHand, ["consumed_part_lc"] = k.Consumed,
-                        ["dropship_part_lc"] = 0m, ["unreceived_gr_ir_lc"] = w.Stock && k.Receipt is null ? k.Net : 0m, ["gr_ir_clearing_id"] = k.ReceiptId is null ? null : clearingIds[w.Account], ["tax_code_id"] = code,
+                        ["tolerance_used"] = w.MatchMode == "TWO_WAY" ? w.Line.OverTolerancePct : null, ["price_difference_lc"] = k.Diff, ["on_hand_part_lc"] = k.OnHand, ["consumed_part_lc"] = k.Dropship ? 0m : k.Consumed,
+                        ["dropship_part_lc"] = k.Dropship ? k.Diff : 0m, ["unreceived_gr_ir_lc"] = w.Stock && k.Receipt is null ? k.Net : 0m, ["gr_ir_clearing_id"] = k.ReceiptId is null ? null : clearingIds[w.Account], ["tax_code_id"] = code,
                         ["tax_code_version_id"] = tax?.VersionId, ["tax_date"] = tax?.TaxDate, ["journal_line_no"] = lineNos[w.Index].Main, ["line_ref"] = w.Input.LineRef
                     });
             }
@@ -448,7 +454,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                     ["tax_code_id"] = code, ["tax_code_version_id"] = tax?.VersionId, ["tax_date"] = tax?.TaxDate, ["journal_line_no"] = jl, ["line_ref"] = c.LineRef, ["description"] = c.Description, ["charge_treatment"] = c.Treatment
                 });
             }
-            return PurchaseInvoiceRules.Digest(headerDigest, linkRows.Select(r => (IReadOnlyDictionary<string, object?>)r.Where(kv => kv.Key is not ("line_ref" or "description" or "charge_treatment")).ToDictionary(kv => kv.Key, kv => kv.Value)).ToList());
+            return PurchaseInvoiceRules.Digest(headerDigest, linkRows.Select(r => (IReadOnlyDictionary<string, object?>)r.Where(kv => kv.Key is not ("line_ref" or "description" or "charge_treatment" or "dropship_confirmation_id")).ToDictionary(kv => kv.Key, kv => kv.Value)).ToList());
         }
 
         // the digest the journal document binds: the link digest alone, or with the stock document of a cost adjustment, which is prepared here under the LEDGER lock of the poster
@@ -537,6 +543,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         foreach (Work w in work.Where(x => x.Matched))
             foreach (Link k in w.Received)
             {
+                if (k.Dropship) { wanted[(k.ReceiptId!.Value, k.ReceiptLineNo!.Value)] = (k.Receipt!.JournalId!.Value, k.Receipt.ItemLine!.Value); continue; }
                 Guid journalId = await StockJournalAsync(tx, tenantId, companyId, k.Receipt!.StockDocumentId!.Value, ct);
                 int? line = await FindGrIrItemAsync(tx, tenantId, companyId, k.Receipt, journalId, ct);
                 if (line is null) throw new MatchRejection(Error("MATCH.NO_RECEIPT", "P4", "/lines", ("receipt_id", k.ReceiptId), ("line_no", k.ReceiptLineNo), ("reason", "the GR/IR item of the receipt line is not found")));
@@ -582,7 +589,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 var key = (k.ReceiptId!.Value, k.ReceiptLineNo!.Value);
                 GrIrItem item = items[wanted[key]];
                 (decimal Tc, decimal Lc, decimal Gc, decimal? Rc) so = plan.Cleared.TryGetValue(wanted[key], out var seen) ? seen : (item.ClearedTc, item.ClearedLc, item.ClearedGc, item.ClearedRc);
-                decimal before = await InvoicedByReceiptLineAsync(tx, tenantId, companyId, k.ReceiptId.Value, k.ReceiptLineNo.Value, k.Direct, ct);
+                decimal before = await InvoicedByReceiptLineAsync(tx, tenantId, companyId, k.ReceiptId.Value, k.ReceiptLineNo.Value, k.Direct, ct, k.Dropship);
                 running[key] = running.GetValueOrDefault(key) + k.BaseQuantity;
                 bool completes = before + running[key] >= k.Receipt!.BaseQuantity;
                 decimal ratio = k.BaseQuantity / k.Receipt.BaseQuantity;
@@ -722,13 +729,13 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
     {
         await using var cmd = tx.Command(
             "select l.item_id, i.item_type, l.base_quantity, l.unit_price, l.price_unit_quantity, l.discount_pct, l.tax_class_id, l.warehouse_id, l.origin_country, l.destination_country, l.match_mode, " +
-            "l.over_tolerance_pct, l.line_status, i.item_group_id, l.unit_code, l.quantity from core.purchase_order_line l join core.item i on i.tenant_id = l.tenant_id and i.item_id = l.item_id " +
+            "l.over_tolerance_pct, l.line_status, i.item_group_id, l.unit_code, l.quantity, l.dropship_sales_order_id is not null from core.purchase_order_line l join core.item i on i.tenant_id = l.tenant_id and i.item_id = l.item_id " +
             "where l.tenant_id = @t and l.company_id = @c and l.purchase_order_id = @o and l.line_no = @n");
         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("o", orderId); cmd.Parameters.AddWithValue("n", lineNo);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         return await r.ReadAsync(ct)
             ? new OrderLine(orderId, lineNo, r.GetGuid(0), r.GetString(1).Trim(), r.GetDecimal(2), r.GetDecimal(3), r.GetDecimal(4), r.GetDecimal(5), r.IsDBNull(6) ? null : r.GetGuid(6), r.IsDBNull(7) ? null : r.GetGuid(7),
-                r.GetString(8).Trim(), r.GetString(9).Trim(), r.GetString(10).Trim(), r.GetDecimal(11), r.GetString(12).Trim(), r.GetGuid(13), r.GetString(14).Trim(), r.GetDecimal(15))
+                r.GetString(8).Trim(), r.GetString(9).Trim(), r.GetString(10).Trim(), r.GetDecimal(11), r.GetString(12).Trim(), r.GetGuid(13), r.GetString(14).Trim(), r.GetDecimal(15), r.GetBoolean(16))
             : null;
     }
 
@@ -779,6 +786,24 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         return new OrderLine(Guid.Empty, 0, r.GetGuid(0), "GOODS", receipt.BaseQuantity, 0m, 1m, 0m, r.IsDBNull(4) ? null : r.GetGuid(4), r.GetGuid(1), origin, destination, "THREE_WAY", 0m, "OPEN", r.GetGuid(2), r.GetString(5).Trim(), receipt.BaseQuantity);
     }
 
+    /// <summary>
+    /// The confirmations of a dropship purchase line that count: posted, not a mirror, oldest first (the chain order). A confirmation is received in the sense of 7.1: its value is the GR/IR value,
+    /// the credit item of its DROPSHIP_COST journal (the only open item of it) is the item that the match clears. The confirmation id and the journal take the place of the receipt and its stock document.
+    /// </summary>
+    private static async Task<List<ReceiptLine>> ReadDropshipConfirmationsAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid orderId, int lineNo, CancellationToken ct)
+    {
+        var list = new List<ReceiptLine>();
+        await using var cmd = tx.Command(
+            "select c.dropship_confirmation_id, c.base_quantity, c.value_lc, c.journal_document_id, c.confirmation_date, (select min(oi.line_no) from core.journal_line_open_item oi where oi.tenant_id = c.tenant_id " +
+            "and oi.company_id = c.company_id and oi.document_id = c.journal_document_id) from core.dropship_confirmation c where c.tenant_id = @t and c.company_id = @c and c.purchase_order_id = @o and c.purchase_order_line_no = @n " +
+            "and c.status = 'posted' and c.reversal_of_confirmation_id is null order by c.chain_seq");
+        cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("o", orderId); cmd.Parameters.AddWithValue("n", lineNo);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            list.Add(new ReceiptLine(r.GetGuid(0), 1, r.GetDecimal(1), r.GetDecimal(2), r.GetGuid(3), null, DateOnly.FromDateTime(r.GetDateTime(4)), false, false, null, true, r.GetGuid(3), r.IsDBNull(5) ? null : r.GetInt32(5)));
+        return list;
+    }
+
     /// <summary>What receipts cover of a receipt line before it is matched: the units that an invoice before receipt took (11, 7.1), net of the reversals of the receipt.</summary>
     private static async Task<decimal> CoveredByReceiptLineAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid receiptId, int lineNo, CancellationToken ct)
     {
@@ -810,12 +835,12 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             tenantId, companyId, key, ct);
 
     /// <summary>What the invoices already take of a receipt line (a reversal row gives it back).</summary>
-    private static async Task<decimal> InvoicedByReceiptLineAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid receiptId, int lineNo, bool direct, CancellationToken ct)
+    private static async Task<decimal> InvoicedByReceiptLineAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid receiptId, int lineNo, bool direct, CancellationToken ct, bool dropship = false)
     {
         await using var cmd = tx.Command(
             "select coalesce(sum(l.base_quantity), 0) from core.purchase_invoice_line l join core.purchase_invoice h on h.tenant_id = l.tenant_id and h.company_id = l.company_id and h.purchase_invoice_id = l.purchase_invoice_id " +
             "left join core.purchase_invoice o on o.tenant_id = h.tenant_id and o.company_id = h.company_id and o.purchase_invoice_id = h.reversal_of_purchase_invoice_id " +
-            "where l.tenant_id = @t and l.company_id = @c and " + (direct ? "l.stock_document_id = @r and l.stock_document_line_no = @n" : "l.receipt_id = @r and l.receipt_line_no = @n") + " and (h.invoice_kind = 'INVOICE' or (h.invoice_kind = 'REVERSAL' and o.invoice_kind = 'INVOICE'))");
+            "where l.tenant_id = @t and l.company_id = @c and " + (dropship ? "l.dropship_confirmation_id = @r and @n = 1" : direct ? "l.stock_document_id = @r and l.stock_document_line_no = @n" : "l.receipt_id = @r and l.receipt_line_no = @n") + " and (h.invoice_kind = 'INVOICE' or (h.invoice_kind = 'REVERSAL' and o.invoice_kind = 'INVOICE'))");
         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("r", receiptId); cmd.Parameters.AddWithValue("n", lineNo);
         return (decimal)(await cmd.ExecuteScalarAsync(ct))!;
     }
@@ -842,7 +867,9 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         await using var cmd = t.Command(
             "insert into core.purchase_invoice_line (tenant_id, company_id, purchase_invoice_id, line_no, line_kind, purchase_order_id, purchase_order_line_no, receipt_id, receipt_line_no, stock_document_id, stock_document_line_no, base_quantity, unit_price, net_amount, " +
             "tax_amount, order_unit_price, match_mode_used, tolerance_used, price_difference_lc, on_hand_part_lc, consumed_part_lc, dropship_part_lc, unreceived_gr_ir_lc, gr_ir_clearing_id, tax_code_id, tax_code_version_id, " +
-            "tax_date, journal_line_no) values (@t, @c, @id, @n, 'MATCHED', @o, @ol, @r, @rl, @sd, @sl, @bq, @up, @net, @tax, @oup, @mm, @tol, @pd, @oh, @co, 0, @ur, @gc, @tc, @tv, @td, @jl)");
+            "tax_date, journal_line_no, dropship_confirmation_id) values (@t, @c, @id, @n, 'MATCHED', @o, @ol, @r, @rl, @sd, @sl, @bq, @up, @net, @tax, @oup, @mm, @tol, @pd, @oh, @co, @dp, @ur, @gc, @tc, @tv, @td, @jl, @dc)");
+        cmd.Parameters.AddWithValue("dp", row["dropship_part_lc"]!);
+        cmd.Parameters.Add(new NpgsqlParameter("dc", NpgsqlDbType.Uuid) { Value = row["dropship_confirmation_id"] ?? DBNull.Value });
         cmd.Parameters.AddWithValue("ur", row["unreceived_gr_ir_lc"]!);
         cmd.Parameters.Add(new NpgsqlParameter("sd", NpgsqlDbType.Uuid) { Value = row["stock_document_id"] ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter("sl", NpgsqlDbType.Integer) { Value = row["stock_document_line_no"] ?? DBNull.Value });

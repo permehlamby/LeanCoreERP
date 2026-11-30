@@ -130,6 +130,16 @@ public sealed partial class DropshipCommands
             if (done - baseQuantity < invoiced) return Fail(Error("ORDER.DELIVERY_INVOICED", "P4", "/confirmation_id", ("delivered_after", done - baseQuantity), ("invoiced", invoiced)));
         }
 
+        // 7.2: a supplier invoice that matches the confirmation (and is not reversed) protects it: the invoice is reversed first
+        await using (var cmd = tx.Command(
+            "select coalesce(sum(l.base_quantity), 0) from core.purchase_invoice_line l join core.purchase_invoice h on h.tenant_id = l.tenant_id and h.company_id = l.company_id and h.purchase_invoice_id = l.purchase_invoice_id " +
+            "left join core.purchase_invoice o on o.tenant_id = h.tenant_id and o.company_id = h.company_id and o.purchase_invoice_id = h.reversal_of_purchase_invoice_id " +
+            "where l.tenant_id = @t and l.company_id = @c and l.dropship_confirmation_id = @i and (h.invoice_kind = 'INVOICE' or (h.invoice_kind = 'REVERSAL' and o.invoice_kind = 'INVOICE'))"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", req.ConfirmationId);
+            if ((decimal)(await cmd.ExecuteScalarAsync(ct))! > 0m) return Fail(Error("ORDER.DELIVERY_INVOICED", "P6", "/confirmation_id", ("reason", "a supplier invoice matches the confirmation")));
+        }
+
         // the number of the mirror confirmation
         int fiscalYear;
         await using (var cmd = tx.Command("select fiscal_year from core.fiscal_year where tenant_id = @t and company_id = @c and start_date <= @d and end_date >= @d"))

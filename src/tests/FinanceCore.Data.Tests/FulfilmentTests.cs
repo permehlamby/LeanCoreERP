@@ -1223,6 +1223,61 @@ public class FulfilmentTests
     }
 
     [Fact]
+    public async Task ASupplierInvoiceMatchesTheDropshipConfirmationAndPostsTheWholeDifferenceToCogs()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await t.ExecuteAsync("""
+            insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by)
+              select @t, @c, m.ty, (select series_id from core.number_series where tenant_id = @t and series_code = m.sc), date '2026-01-01', 'test'
+                from (values ('DROPSHIP_CONFIRMATION', 'FUL'), ('DROPSHIP_COST', 'STJ')) m(ty, sc)
+            """);
+        var pur = await PurchaseSetupAsync(s);
+        var (po, so) = await DropshipOrdersAsync(s, 10, 30, 50);
+        var commands = new DropshipCommands(t.App);
+        async Task<DropshipConfirmationResult> Confirm(string key, decimal qty) =>
+            (await commands.PostAsync(t.TenantId, Ctx(s, key, "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, qty, "C62")]))).Value!;
+
+        // nothing is confirmed, so nothing can be invoiced
+        Assert.Equal(["MATCH.QUANTITY_EXCEEDS_RECEIVED"], Codes(await PostPurchaseInvoice(s, "i0", "SI-0", 160, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 4, 32, 128, pur.Code, 32))));
+        var first = await Confirm("c1", 4);
+        Assert.Equal((120m, -120m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+
+        // 4 at 32 against the confirmation at 30: the clearing credit of 120 is cleared against the invoice, the difference of 8 is cost of goods sold, no stock moves
+        var r = await PostPurchaseInvoice(s, "i1", "SI-1", 160, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 4, 32, 128, pur.Code, 32));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        var m = r.Value!;
+        Assert.Equal((128m, 0m, -160m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr), await SumOfAsync(s, m.JournalDocumentId, pur.Payable)));
+        Assert.Equal("CLEARED", await ItemStatusAsync(s, first.Confirmations[0].JournalDocumentId));
+        Assert.Equal((first.Confirmations[0].ConfirmationId, 8m, 0m, 8m, true), (
+            await t.ScalarAsync<Guid>($"select dropship_confirmation_id from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{m.PurchaseInvoiceId}'"),
+            await t.ScalarAsync<decimal>($"select dropship_part_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{m.PurchaseInvoiceId}'"),
+            await t.ScalarAsync<decimal>($"select on_hand_part_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{m.PurchaseInvoiceId}'"),
+            await t.ScalarAsync<decimal>($"select price_difference_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{m.PurchaseInvoiceId}'"),
+            m.StockDocumentId is null));
+
+        // the quantity is invoiced once; what is confirmed later can be invoiced
+        Assert.Equal(["MATCH.QUANTITY_EXCEEDS_RECEIVED"], Codes(await PostPurchaseInvoice(s, "i2", "SI-2", 40, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 1, 32, 32, pur.Code, 8))));
+        await Confirm("c2", 6);
+        var again = await PostPurchaseInvoice(s, "i3", "SI-3", 225, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 6, 30, 180, pur.Code, 45));
+        Assert.True(again.Status == CommandStatus.Ok, Describe(again));
+        Assert.Equal((308m, 0m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+
+        // the invoice protects the confirmation until it is reversed
+        Assert.Equal(["ORDER.DELIVERY_INVOICED"], Codes(await commands.ReverseAsync(t.TenantId, Ctx(s, "x1", "dropship.confirm"), new(t.CompanyId, first.Confirmations[0].ConfirmationId, "CORRECTION"))));
+        var rev = await ReversePurchaseInvoice(s, "rv1", m.PurchaseInvoiceId);
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
+        Assert.Equal((300m, -120m, "OPEN"), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr), await ItemStatusAsync(s, first.Confirmations[0].JournalDocumentId)));
+        var reversed = await commands.ReverseAsync(t.TenantId, Ctx(s, "x2", "dropship.confirm"), new(t.CompanyId, first.Confirmations[0].ConfirmationId, "CORRECTION"));
+        Assert.True(reversed.Status == CommandStatus.Ok, Describe(reversed));
+        foreach (string chain in new[] { "LEDGER", "CLEARING", "FULFILMENT" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
     public async Task ACreditNoteCanCreditLinesOfSeveralInvoicesOfOneSupplier()
     {
         var s = await SetupAsync();

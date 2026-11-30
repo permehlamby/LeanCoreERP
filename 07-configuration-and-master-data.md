@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bp Supplier invoice of a dropship line (F-IMPL-110, 2026-11-26)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 5.3, 6.6, 7.2 and 13.2bk, 13.2bo.
+
+1. **Built.** Migration 0067: `purchase_invoice_line.dropship_confirmation_id`. `purchase-invoices:post` matches a dropship purchase line to its confirmations: the DROPSHIP_CLEARING credit is cleared, the difference to the confirmed value is cost of goods sold, no stock. The reversal gives the quantity back; a matching invoice protects the confirmation.
+2. **Choices.** The confirmation id is not in the digest of the link records. A TWO_WAY dropship line is matched as THREE_WAY.
+3. **Not built.** Credit notes of such lines, the write-off and the read of dropship items in `gr-ir`, returns of a confirmation, foreign currency.
+
 ### 13.2bo Sales invoice of a dropship line (F-IMPL-109, 2026-11-26)
 
 PROPOSED, written down so that spec and code agree. It builds on 11, 6.4, 6.6 and 13.2bk. No migration.
