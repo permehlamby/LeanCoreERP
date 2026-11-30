@@ -102,7 +102,7 @@ public sealed partial class PurchaseInvoiceCommands
                         if (!r.IsDBNull(19) && !clearings.Contains(r.GetGuid(19))) clearings.Add(r.GetGuid(19));
                     }
                 }
-                // the reversal of a foreign-currency stock invoice (the cost adjustment valued in the invoice currency, a clearing with a realised difference document) is not built
+                // the reversal of a foreign-currency stock invoice (the cost adjustment valued in the invoice currency, a clearing with a realised difference document) is not built; a credit note is reversed at its own values
                 var localCompany = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, req.CompanyId, token);
                 bool hasDifference = false;
                 if (clearings.Count > 0)
@@ -111,7 +111,7 @@ public sealed partial class PurchaseInvoiceCommands
                         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("ids", clearings.ToArray());
                         hasDifference = (bool)(await cmd.ExecuteScalarAsync(token))!;
                     }
-                if (hasDifference || (originalStockId is not null && localCompany is not null && currency != localCompany.LocalCurrency))
+                if (hasDifference || (!k.Credit && originalStockId is not null && localCompany is not null && currency != localCompany.LocalCurrency))
                     return Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/purchase_invoice_id", ("currency", currency), ("reason", "the reversal of a foreign-currency stock invoice"));
                 // position 1 of the lock order: the order rows, sorted
                 await using (var cmd = tx.Command(
@@ -272,12 +272,12 @@ public sealed partial class PurchaseInvoiceCommands
         string number = Core.Posting.PostingRules.FormatNumber(series.Prefix, series.IncludeFiscalYear, series.Separator, series.NumberLength, fiscalYear, sequenceNo);
         (long headSeq, byte[] prev, _) = await CommandSupport.LockOrCreateHeadAsync(tx, tenantId, companyId, StockHash2.ChainType, "", LedgerHash2.Genesis(tenantId, companyId, StockHash2.ChainType, ""), ct);
 
-        var originals = new List<(int LineNo, Guid Item, Guid Warehouse, Guid? Location, decimal Value, string Unit, string? Ref)>();
-        await using (var cmd = tx.Command("select line_no, item_id, warehouse_id, location_id, value_lc, unit_code, source_line_ref from core.stock_movement where tenant_id = @t and company_id = @c and stock_document_id = @s order by line_no"))
+        var originals = new List<(int LineNo, Guid Item, Guid Warehouse, Guid? Location, decimal Value, string Unit, string? Ref, decimal ValueTc)>();
+        await using (var cmd = tx.Command("select line_no, item_id, warehouse_id, location_id, value_lc, unit_code, source_line_ref, value_tc from core.stock_movement where tenant_id = @t and company_id = @c and stock_document_id = @s order by line_no"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("s", originalStockId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct)) originals.Add((r.GetInt32(0), r.GetGuid(1), r.GetGuid(2), r.IsDBNull(3) ? null : r.GetGuid(3), r.GetDecimal(4), r.GetString(5).Trim(), r.IsDBNull(6) ? null : r.GetString(6)));
+            while (await r.ReadAsync(ct)) originals.Add((r.GetInt32(0), r.GetGuid(1), r.GetGuid(2), r.IsDBNull(3) ? null : r.GetGuid(3), r.GetDecimal(4), r.GetString(5).Trim(), r.IsDBNull(6) ? null : r.GetString(6), r.GetDecimal(7)));
         }
         DateTime at = DateTime.UtcNow;
         at = new DateTime(at.Ticks - at.Ticks % 10, DateTimeKind.Utc);
@@ -297,7 +297,7 @@ public sealed partial class PurchaseInvoiceCommands
                 ["tenant_id"] = tenantId, ["company_id"] = companyId, ["stock_document_id"] = stockId, ["line_no"] = movements.Count + 1, ["chain_seq"] = chainSeq, ["movement_type"] = "COST_ADJUST",
                 ["cost_source"] = "INVOICE", ["valuation_ref_document_id"] = null, ["valuation_ref_line_no"] = null, ["posting_date"] = date, ["item_id"] = o.Item, ["warehouse_id"] = o.Warehouse,
                 ["location_id"] = o.Location, ["tracking_id"] = null, ["stock_status"] = "AVAILABLE", ["quantity"] = 0m, ["unit_code"] = o.Unit, ["base_quantity"] = 0m, ["value_lc"] = value,
-                ["unit_cost_lc"] = null, ["value_tc"] = value, ["currency_tc"] = currency, ["cost_warehouse_id"] = null, ["cost_qty_after"] = cs.Qty, ["cost_value_after_lc"] = costValue,
+                ["unit_cost_lc"] = null, ["value_tc"] = -o.ValueTc, ["currency_tc"] = currency, ["cost_warehouse_id"] = null, ["cost_qty_after"] = cs.Qty, ["cost_value_after_lc"] = costValue,
                 ["stock_qty_after"] = stockQty, ["lot_expired"] = false, ["count_ref"] = null, ["expected_book_quantity"] = null, ["source_line_ref"] = o.Ref, ["reversal_of_line_no"] = o.LineNo
             });
         }

@@ -1494,6 +1494,12 @@ public class FulfilmentTests
         Assert.Equal((-12m, "FX_REALISED"), (
             await t.ScalarAsync<decimal>($"select amount_lc from core.journal_line where tenant_id = @t and document_id = '{credit.Value!.JournalDocumentId}' and line_type = 'FX_REALISED'"),
             await t.ScalarAsync<string>($"select line_type from core.journal_line where tenant_id = @t and document_id = '{credit.Value!.JournalDocumentId}' and line_type = 'FX_REALISED'")));
+
+        // the credit note is reversed at its own values: stock back to 700, the exchange difference line mirrored, GR/IR still zero
+        var undone = await new PurchaseInvoiceCommands(t.App).ReverseCreditNoteAsync(t.TenantId, Ctx(s, "rc1", "purchase.invoice"), new(t.CompanyId, credit.Value!.CreditNoteId, "CORRECTION"));
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((700m, 0m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr),
+            await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED' and document_id in (select journal_document_id from core.purchase_invoice where tenant_id = @t and invoice_kind in ('CREDIT_NOTE', 'REVERSAL'))")));
         foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
