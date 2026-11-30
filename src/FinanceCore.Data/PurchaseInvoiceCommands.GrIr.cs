@@ -172,7 +172,7 @@ public sealed partial class PurchaseInvoiceCommands
             foreach (Residual x in found)
             {
                 if (!seen.Add((x.Doc, x.Line))) return Fail(Error("ORDER.GRIR_ITEM_INVALID", "P2", $"/items/{i}", ("reason", "the item is selected twice"), ("document_id", x.Doc), ("line_no", x.Line)));
-                if (x.Currency != company.LocalCurrency) return Fail(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", $"/items/{i}", ("currency", x.Currency)));
+                if (planned.Count > 0 && x.Currency != planned[0].Currency) return Fail(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", $"/items/{i}", ("currency", x.Currency), ("reason", "one currency in a write-off")));
                 planned.Add(x);
             }
         }
@@ -181,20 +181,31 @@ public sealed partial class PurchaseInvoiceCommands
         string text = $"{req.ReasonCode}: {req.ReasonText}";
         var lines = new List<RequestLine>();
         var lineNoOf = new Dictionary<(Guid, int), int>();
+        // items in a foreign currency (11, 5.4): the document is in that currency, the lines carry the local amount of the items they clear, so the write-off has no exchange difference of its own
+        string writeOffCurrency = planned[0].Currency;
+        bool foreign = writeOffCurrency != company.LocalCurrency;
+        var localAmounts = new Dictionary<string, decimal>();
+        var groupAmounts = new Dictionary<string, (decimal Gc, decimal? Rc)>();
         foreach (Residual x in planned)
         {
             lines.Add(new RequestLine($"G{lines.Count + 1}", x.Account, -x.Tc, text, new OpenItemRequest(null, req.PostingDate)));
+            if (foreign) { localAmounts[lines[^1].LineRef] = -x.Lc; groupAmounts[lines[^1].LineRef] = (-x.Gc, x.Rc is null ? null : -x.Rc); }
             lineNoOf[(x.Doc, x.Line)] = lines.Count;
         }
-        var counters = new Dictionary<Guid, decimal>();
+        var counters = new Dictionary<Guid, (decimal Tc, decimal Lc, decimal Gc, decimal? Rc)>();
         foreach (Residual x in planned)
         {
             var account = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, "GR_IR_WRITE_OFF", x.ItemGroup, x.Warehouse, null, x.Item, req.PostingDate, ct);
             if (account is null) return Fail(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", "/items", ("role_code", "GR_IR_WRITE_OFF"), ("item_id", x.Item), ("warehouse_id", x.Warehouse)));
-            counters[account.AccountId] = counters.GetValueOrDefault(account.AccountId) + x.Tc;
+            var before = counters.GetValueOrDefault(account.AccountId);
+            counters[account.AccountId] = (before.Tc + x.Tc, before.Lc + x.Lc, before.Gc + x.Gc, x.Rc is null ? null : (before.Rc ?? 0m) + x.Rc);
         }
-        foreach (var (account, amount) in counters.OrderBy(c => c.Key)) lines.Add(new RequestLine($"W{lines.Count + 1}", account, amount, text));
-        var journal = new PostJournalDocumentRequest(companyId, null, "GR_IR_WRITE_OFF", req.PostingDate, req.PostingDate, company.LocalCurrency, null, null, req.SourceDocumentRef, lines, null);
+        foreach (var (account, amount) in counters.OrderBy(c => c.Key))
+        {
+            lines.Add(new RequestLine($"W{lines.Count + 1}", account, amount.Tc, text));
+            if (foreign) { localAmounts[lines[^1].LineRef] = amount.Lc; groupAmounts[lines[^1].LineRef] = (amount.Gc, amount.Rc); }
+        }
+        var journal = new PostJournalDocumentRequest(companyId, null, "GR_IR_WRITE_OFF", req.PostingDate, req.PostingDate, writeOffCurrency, null, null, req.SourceDocumentRef, lines, null);
 
         var clearingIds = planned.Select(x => x.Account).Distinct().Order().ToDictionary(a => a, _ => Guid.NewGuid());
         Guid journalId = Guid.NewGuid(), logId = Guid.Empty;
@@ -222,7 +233,7 @@ public sealed partial class PurchaseInvoiceCommands
                 {
                     PostedLine pl = posted.Lines.Single(l => l.LineNo == lineNoOf[(x.Doc, x.Line)]);
                     if (pl.AmountTc != -x.Tc || pl.AmountLc != -x.Lc) throw new MatchRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
-                    items.Add((posted.DocumentId, pl.LineNo, pl.CurrencyLc, -x.Tc, -x.Lc, -x.Gc, x.Rc is null ? null : -x.Rc));
+                    items.Add((posted.DocumentId, pl.LineNo, posted.TransactionCurrency, -x.Tc, -x.Lc, -x.Gc, x.Rc is null ? null : -x.Rc));
                 }
                 long seq = headSeq + 1;
                 string baseKey = ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey;
@@ -267,7 +278,7 @@ public sealed partial class PurchaseInvoiceCommands
                 JsonSerializer.Serialize(new Dictionary<string, object?> { ["journal_document_id"] = posted.DocumentId, ["items"] = planned.Count, ["residual_lc"] = planned.Sum(x => x.Lc), ["reason_code"] = req.ReasonCode }), ct);
         }
 
-        var embedding = new JournalDocumentPoster.PostEmbedding(WriteOffCommandName, "ORDER", null, null, WriteLog: false, Commit: false, AfterAsync, journalId);
+        var embedding = new JournalDocumentPoster.PostEmbedding(WriteOffCommandName, "ORDER", null, null, WriteLog: false, Commit: false, AfterAsync, journalId, LocalAmounts: foreign ? localAmounts : null, GroupAmounts: foreign ? groupAmounts : null);
         var postedResult = await _poster.PostCoreAsync(tx, tenantId, ctx, journal, fingerprint, embedding, ct);
         if (postedResult.Status != CommandStatus.Ok) return CommandResult<GrIrWriteOffResult>.Rejected(postedResult.Errors.ToList());
         PostedDocument doc = postedResult.Value!;

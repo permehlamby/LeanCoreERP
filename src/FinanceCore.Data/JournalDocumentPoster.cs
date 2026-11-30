@@ -148,7 +148,7 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
     internal sealed record PostEmbedding(
         string CommandName, string Origin, string? BalancingLineRef, Func<EmbeddedFacts, byte[]?>? DetailDigest, bool WriteLog, bool Commit, Func<TenantTransaction, PostedDocument, EmbeddedFacts, Task>? After, Guid? DocumentId = null, Func<EmbeddedFacts, Task<byte[]?>>? DetailDigestAsync = null,
         Guid? IcTransactionId = null, Guid? IcCounterpartCompanyId = null,
-        IReadOnlyDictionary<string, decimal>? LocalAmounts = null);
+        IReadOnlyDictionary<string, decimal>? LocalAmounts = null, IReadOnlyDictionary<string, (decimal Gc, decimal? Rc)>? GroupAmounts = null);
 
     /// <summary>The marker of an intercompany line (23, 6, ADR-226): the counterpart company on the BASE lines (the generated IC account line is one), never on tax, rounding or derived lines.</summary>
     private static Guid? IcMarker(PostEmbedding? embedding, PostedLine line) => line.LineType == "BASE" ? embedding?.IcCounterpartCompanyId : null;
@@ -290,8 +290,8 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
             derived.Add((l,
                 embedding?.LocalAmounts is { } fixedAmounts && l.LineRef is not null && fixedAmounts.TryGetValue(l.LineRef, out decimal fixedLc) ? Track(fixedLc, PostingRules.Round(l.AmountTc * rateLc.Value, scales[company.LocalCurrency])) :
                 PostingRules.Round(l.AmountTc * rateLc.Value, scales[company.LocalCurrency]),
-                PostingRules.Round(l.AmountTc * rateGc.Value, scales[groupCurrency!]),
-                rateRc is null ? null : PostingRules.Round(l.AmountTc * rateRc.Value, scales[company.ReportingCurrency!])));
+                embedding?.GroupAmounts is { } fixedGroup && l.LineRef is not null && fixedGroup.TryGetValue(l.LineRef, out var fixedGc) ? fixedGc.Gc : PostingRules.Round(l.AmountTc * rateGc.Value, scales[groupCurrency!]),
+                embedding?.GroupAmounts is { } fixedGroup2 && l.LineRef is not null && fixedGroup2.TryGetValue(l.LineRef, out var fixedRc) ? fixedRc.Rc : rateRc is null ? null : PostingRules.Round(l.AmountTc * rateRc.Value, scales[company.ReportingCurrency!])));
 
         // the generated tax lines and the tax rounding line are derived like the base lines, from their transaction currency amount
         var extras = new List<(string Type, Guid Account, decimal Tc, Guid? Code, int? Seed, decimal Lc, decimal Gc, decimal? Rc, int? BaseIdx)>();

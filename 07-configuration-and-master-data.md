@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bz GR/IR write-off of items in a foreign currency (F-IMPL-120, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bs, 13.2bu and 11, 7.5. No migration.
+
+1. **Built.** `gr-ir:write-off` of GR/IR items in a foreign currency: the document is in that currency, its GR/IR lines and its counter lines carry the local, group and reporting amounts of the items they clear (an embedded posting names them, `PostEmbedding.LocalAmounts` and `GroupAmounts`), so the items net to zero in every currency and no exchange difference arises. The reversal mirrors the document.
+2. **Choices.** One currency per write-off; a mix of currencies is `LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT`. The lines of the public request cannot name amounts in other currencies than the transaction currency.
+3. **Not built.** An invoice before receipt (two-way) and dropship lines in a foreign currency.
+
 ### 13.2by Reversal of documents whose clearing has a difference document (F-IMPL-119, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bt, 13.2bx and 03, 5.4 and 5.6. No migration.

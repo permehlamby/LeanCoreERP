@@ -2231,6 +2231,36 @@ public class FulfilmentTests
 
 
     [Fact]
+    public async Task AGrIrItemInAForeignCurrencyIsWrittenOffAtItsBookValueInThatCurrencyAndTheWriteOffIsReversed()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await PurchaseSetupAsync(s);
+        Guid wo = await WriteOffSetupAsync(s);
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-10', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-10', 0.9), (@t, 'SPOT', 'USD', 'DKK', date '2026-04-01', 7.5), (@t, 'SPOT', 'USD', 'EUR', date '2026-04-01', 0.9)");
+        var receipt = await new StockCommands(t.App).PostAsync(t.TenantId, Ctx(s, "fx1", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "RECEIPT", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10),
+            [new StockLineInput("D1", s.Item, s.Warehouse, 10, "C62", UnitPrice: 10m, Currency: "USD")]));
+        Assert.True(receipt.Status == CommandStatus.Ok, Describe(receipt));
+
+        // 100 USD (700 DKK at the book value) are written off on 1 April at 7.5: the document is in USD, the lines carry the local value of the items, so no exchange difference arises
+        var written = await new PurchaseInvoiceCommands(t.App).WriteOffAsync(t.TenantId, Ctx(s, "w1", "purchase.invoice"),
+            new(t.CompanyId, new DateOnly(2026, 4, 1), "NO_INVOICE", "never invoiced", [new GrIrWriteOffItem(-700m, ReceiptRef: new GrIrDirectReceiptRef(receipt.Value!.StockDocumentId, 1))]));
+        Assert.True(written.Status == CommandStatus.Ok, Describe(written));
+        Assert.Equal(("USD", 0m, -700m, 0m), (
+            await t.ScalarAsync<string>($"select transaction_currency from core.journal_document where tenant_id = @t and document_id = '{written.Value!.JournalDocumentId}'"),
+            await BalanceAsync(s, s.GrIr), await BalanceAsync(s, wo),
+            await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED'")));
+        var undone = await new PurchaseInvoiceCommands(t.App).ReverseWriteOffAsync(t.TenantId, Ctx(s, "w2", "purchase.invoice"), new(t.CompanyId, written.Value.JournalDocumentId, "CORRECTION"));
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((-700m, 0m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, wo)));
+        foreach (string chain in new[] { "LEDGER", "STOCK", "CLEARING" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify));
+        }
+    }
+
+    [Fact]
     public async Task ALandedCostChargeInAForeignCurrencyIsAllocatedInLocalCurrencyToAReceiptInThatCurrency()
     {
         var s = await SetupAsync();
