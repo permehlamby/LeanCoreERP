@@ -277,7 +277,7 @@ public sealed partial class StockCommands
 
         private void PairFor(Planned p, Planned? variance, string debit, string credit, int? creditRequestIndex = null)
         {
-            if (p.ValueLc != 0m) Pairs.Add(new JournalPair(debit, credit, Math.Abs(p.ValueLc), p.Item.GroupId, p.WarehouseId, p.WarehouseId, p.Item.ItemId, p.RequestIndex, creditRequestIndex, false, ForeignCurrency is not null ? p.ValueTc : null));
+            if (p.ValueLc != 0m) Pairs.Add(new JournalPair(debit, credit, Math.Abs(p.ValueLc), p.Item.GroupId, p.WarehouseId, p.WarehouseId, p.Item.ItemId, p.RequestIndex, creditRequestIndex, false, ForeignCurrency is not null && p.ValueTc is { } pairTc ? Math.Abs(pairTc) : null));
             if (variance is { ValueLc: not 0m })
                 Pairs.Add(variance.ValueLc > 0m
                     ? new JournalPair("INVENTORY", "NEG_STOCK_VARIANCE", variance.ValueLc, p.Item.GroupId, p.WarehouseId, p.WarehouseId, p.Item.ItemId, p.RequestIndex)
@@ -415,6 +415,8 @@ public sealed partial class StockCommands
                     m.BaseQuantity = -baseQty; m.ValueLc = -v; m.CostQtyAfter = q2; m.CostValueAfter = v2;
                 }
                 m.RefDocument = rr.DocumentId; m.RefLine = rr.LineNo;
+                // a receipt in a foreign currency: the transaction value pro rata, the GR/IR debit in that currency at the book value (the local value of the stock)
+                if (rr.Currency is not null) m.ValueTc = -ReturnRules.ReturnValue(rr.ValueTc!.Value, rr.Quantity, rr.ReturnedValueTc ?? 0m, rr.ReturnedQuantity, baseQty, ForeignScale);
                 if (await StockOutAsync(key, baseQty, serial, p, ct, true) is { } stockError) return stockError;
             }
             else

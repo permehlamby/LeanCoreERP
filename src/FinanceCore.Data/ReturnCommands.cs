@@ -183,24 +183,30 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
 
             // the original movement and what earlier returns of it took (signed sums: a mirror of a return cancels it)
             decimal originalQty, originalValue, takenQty, takenValue;
-            await using (var cmd = tx.Command("select abs(base_quantity), abs(value_lc), currency_tc from core.stock_movement where tenant_id = @t and company_id = @c and stock_document_id = @d and line_no = @n"))
+            string? receiptCurrency = null; decimal? originalTc = null, takenTc = null;
+            await using (var cmd = tx.Command("select abs(base_quantity), abs(value_lc), currency_tc, abs(value_tc) from core.stock_movement where tenant_id = @t and company_id = @c and stock_document_id = @d and line_no = @n"))
             {
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", s.StockDocumentId!.Value); cmd.Parameters.AddWithValue("n", s.StockLine!.Value);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 await r.ReadAsync(ct);
                 originalQty = r.GetDecimal(0); originalValue = r.GetDecimal(1);
-                // 11, 5.4: the GR/IR item of a receipt in a foreign currency is in it; the return posts at the local value, so the match with the item is not built
-                if (!r.IsDBNull(2) && r.GetString(2).Trim() != company.LocalCurrency) { errors.Add(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P2", p + "/source", ("currency", r.GetString(2).Trim()), ("reason", "a return of a receipt in a foreign currency"))); continue; }
+                // 11, 5.4: the GR/IR item of a receipt in a foreign currency is in it; the return posts in that currency at the book value of the receipt (the local value of the stock, the transaction value pro rata)
+                if (!r.IsDBNull(2) && r.GetString(2).Trim() != company.LocalCurrency)
+                {
+                    if (kind.Sales || r.IsDBNull(3)) { errors.Add(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P2", p + "/source", ("currency", r.GetString(2).Trim()), ("reason", "a return of a receipt in a foreign currency"))); continue; }
+                    receiptCurrency = r.GetString(2).Trim(); originalTc = r.GetDecimal(3);
+                }
             }
             await using (var cmd = tx.Command(
-                "select abs(coalesce(sum(base_quantity), 0)), abs(coalesce(sum(value_lc), 0)) from core.stock_movement where tenant_id = @t and company_id = @c and valuation_ref_document_id = @d and valuation_ref_line_no = @n"))
+                "select abs(coalesce(sum(base_quantity), 0)), abs(coalesce(sum(value_lc), 0)), abs(coalesce(sum(value_tc), 0)) from core.stock_movement where tenant_id = @t and company_id = @c and valuation_ref_document_id = @d and valuation_ref_line_no = @n"))
             {
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", s.StockDocumentId!.Value); cmd.Parameters.AddWithValue("n", s.StockLine!.Value);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 await r.ReadAsync(ct);
                 takenQty = r.GetDecimal(0); takenValue = r.GetDecimal(1);
+                if (receiptCurrency is not null) takenTc = r.GetDecimal(2);
             }
-            work.Add(new Work(i, l, s, s.ItemId, baseQty, s.WarehouseId!.Value, l.LocationId ?? s.LocationId, new ReturnRef(s.StockDocumentId!.Value, s.StockLine!.Value, originalQty, originalValue, takenQty, takenValue)));
+            work.Add(new Work(i, l, s, s.ItemId, baseQty, s.WarehouseId!.Value, l.LocationId ?? s.LocationId, new ReturnRef(s.StockDocumentId!.Value, s.StockLine!.Value, originalQty, originalValue, takenQty, takenValue, receiptCurrency, originalTc, takenTc)));
         }
         if (errors.Count > 0) return CommandResult<FulfilmentResult>.Rejected(errors);
 

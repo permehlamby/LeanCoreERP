@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bw Return of a receipt in a foreign currency (F-IMPL-117, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bs and 11, 4.3. No migration.
+
+1. **Built.** A purchase return of a receipt line valued in a foreign currency is valued at the book value of the receipt: the local value as before (the layer or the average), the transaction value pro rata of the original (the last part takes the rest). The journal is in the currency of the receipt: the GR/IR debit in that currency, the local amount the book value, so no exchange difference arises. The reversal of the return mirrors both values.
+2. **Choices.** A return of a delivery in a foreign currency (sales) is not built. One currency per document, a mix with local lines is refused.
+3. **Not built.** The return credit (credit note of kind RETURN) for such a return.
+
 ### 13.2bv Landed cost in a foreign currency (F-IMPL-116, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bu and 10, 4.7. No migration.

@@ -1468,9 +1468,6 @@ public class FulfilmentTests
             await t.ScalarAsync<string>($"select currency from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'"),
             await t.ScalarAsync<decimal>($"select unit_price from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'")));
 
-        // the return of such a receipt is not built
-        Assert.Equal(["LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new ReturnCommands(t.App).PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr1", "purchase.return"),
-            new(t.CompanyId, new DateOnly(2026, 3, 12), [new("R1", m.DocumentId, 1, 2, "C62", "DAMAGED")]))));
 
         // the invoice at the rate of its date (7.2 against 7.0): the GR/IR item is cleared and the 20 DKK difference is the realised exchange difference, not a price difference
         Guid clrSeries = Guid.NewGuid();
@@ -1498,8 +1495,19 @@ public class FulfilmentTests
         // the credit note is reversed at its own values: stock back to 700, the exchange difference line mirrored, GR/IR still zero
         var undone = await new PurchaseInvoiceCommands(t.App).ReverseCreditNoteAsync(t.TenantId, Ctx(s, "rc1", "purchase.invoice"), new(t.CompanyId, credit.Value!.CreditNoteId, "CORRECTION"));
         Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
-        Assert.Equal((700m, 0m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr),
+        // a return of 2 of the 10 at the book value of the receipt: 20 USD (the GR/IR debit in USD), 140 DKK out of stock, whatever the rate of the return date
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-26', 7.5), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-26', 0.9)");
+        var returned = await new ReturnCommands(t.App).PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr1", "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", m.DocumentId, 1, 2, "C62", "DAMAGED")]));
+        Assert.True(returned.Status == CommandStatus.Ok, Describe(returned));
+        Assert.Equal(("USD", 20m, 140m, 560m, 140m), (
+            await t.ScalarAsync<string>($"select transaction_currency from core.journal_document where tenant_id = @t and document_id = '{returned.Value!.JournalDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{returned.Value.JournalDocumentId}' and account_id = '{s.GrIr}'"),
+            await t.ScalarAsync<decimal>($"select amount_lc from core.journal_line where tenant_id = @t and document_id = '{returned.Value.JournalDocumentId}' and account_id = '{s.GrIr}'"),
+            await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal((560m, 140m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr),
             await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED' and document_id in (select journal_document_id from core.purchase_invoice where tenant_id = @t and invoice_kind in ('CREDIT_NOTE', 'REVERSAL'))")));
+// the return is reversed at its own values: stock and GR/IR back where they were        var unreturned = await new ReturnCommands(t.App).ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "rpr", "purchase.return"), new(t.CompanyId, returned.Value!.DocumentId, "CORRECTION"));        Assert.True(unreturned.Status == CommandStatus.Ok, Describe(unreturned));        Assert.Equal((700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
         foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));

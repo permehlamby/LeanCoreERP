@@ -20,7 +20,7 @@ internal sealed record StockDerivation(Guid StockDocumentId, Guid? JournalDocume
 /// that order management computes from the order price (10, 5.6: a priced receipt is COMPUTED).
 /// </summary>
 /// <summary>The original movement that a return line refers to (11, 5.4): its quantity and value as positive numbers and what earlier returns of it took.</summary>
-internal sealed record ReturnRef(Guid DocumentId, int LineNo, decimal Quantity, decimal Value, decimal ReturnedQuantity, decimal ReturnedValue);
+internal sealed record ReturnRef(Guid DocumentId, int LineNo, decimal Quantity, decimal Value, decimal ReturnedQuantity, decimal ReturnedValue, string? Currency = null, decimal? ValueTc = null, decimal? ReturnedValueTc = null);
 
 internal sealed record StockPostOptions(
     string CommandName, bool WriteLog, bool Commit, Func<StockDerivation, Task<byte[]?>>? DetailDigest, IReadOnlyDictionary<int, decimal>? LineValues,
@@ -339,7 +339,14 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         var engine = new Derivation(tx, tenantId, companyId, req.PostingDate, lcScale, costScope, stockId);
         // 10, 4.2: a receipt priced in a foreign currency is valued in it and converted at the rate of the posting date; the journal is in that currency (the GR/IR item is in it, 11, 7.2)
         string? foreignCurrency = req.Lines.Select(x => x.Currency).FirstOrDefault(c => c is not null && c != company.LocalCurrency);
-        if (foreignCurrency is not null)
+        string? returnCurrency = options?.ReturnRefs?.Values.Select(x => x.Currency).FirstOrDefault(c => c is not null);
+        if (foreignCurrency is null && returnCurrency is not null)
+        {
+            // a return of a receipt in a foreign currency is valued at the book value of the receipt, so no rate of the posting date is needed
+            foreignCurrency = returnCurrency;
+            engine.ForeignCurrency = returnCurrency; engine.ForeignScale = await ScaleOfAsync(tx, returnCurrency, ct);
+        }
+        else if (foreignCurrency is not null)
         {
             if (req.Lines.Any(x => x.UnitPrice is not null && x.Currency is null)) return Reject(Error("SCHEMA.INVALID_VALUE", "P1", "/lines", ("reason", "a receipt with a foreign currency has the currency on every priced line")));
             int fallbackDays = await JournalDocumentPoster.ReadFallbackDaysAsync(tx, tenantId, ct);
