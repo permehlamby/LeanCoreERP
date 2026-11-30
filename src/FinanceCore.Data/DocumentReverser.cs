@@ -250,6 +250,12 @@ public sealed class DocumentReverser(NpgsqlDataSource source)
             DateTime resetAt = DateTime.UtcNow;
             resetAt = new DateTime(resetAt.Ticks - resetAt.Ticks % 10, DateTimeKind.Utc);
             (clearingSeq, clearingHash) = await resetClearings(tx, original, reversalDate, fiscalYear, periodNo, resetAt, clearingSeq, clearingHash, ct);
+            // the reset of a clearing with a difference document posted the mirror of that document: the LEDGER head has moved (it is still locked by this transaction)
+            await using var headCmd = tx.Command("select last_seq, last_hash from core.chain_head where tenant_id = @t and company_id = @c and chain_type = 'LEDGER' and scope_key = @k");
+            headCmd.Parameters.AddWithValue("t", tenantId); headCmd.Parameters.AddWithValue("c", companyId); headCmd.Parameters.AddWithValue("k", ledgerId.ToString("D"));
+            await using var headReader = await headCmd.ExecuteReaderAsync(ct);
+            await headReader.ReadAsync(ct);
+            headSeq = headReader.GetInt64(0); headHash = (byte[])headReader[1];
         }
 
         // The open items of the original, sorted by key (04, 6.3), and none of them may be cleared in any amount (ADR-039)

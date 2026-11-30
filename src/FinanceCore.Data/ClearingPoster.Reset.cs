@@ -268,14 +268,14 @@ public sealed partial class ClearingPoster
     }
 
     // ---------------------------------------------------------------------------------------------------------
-    private sealed record MirrorBuilt(List<CommandError> Errors, Guid DocumentId, string Number, byte[] RowHash, (int LineNo, string Currency, decimal Lc, decimal Gc, decimal? Rc)? Offset);
+    internal sealed record MirrorBuilt(List<CommandError> Errors, Guid DocumentId, string Number, byte[] RowHash, (int LineNo, string Currency, decimal Lc, decimal Gc, decimal? Rc)? Offset);
 
     /// <summary>
     /// Posts D', the mirror of the difference document D (03, 5.4): every line of D with the opposite sign, the same accounts, rates and
     /// currencies (no recomputation, 02, Q8), reversed_line_no set, own number from the series CLEARING_RESET, own node in the LEDGER chain.
     /// The mirror of the offset line gets its open item row, which the reset clears as a whole. D gets status reversed.
     /// </summary>
-    private static async Task<MirrorBuilt> PostMirrorAsync(
+    internal static async Task<MirrorBuilt> PostMirrorAsync(
         TenantTransaction tx, Guid tenantId, CommandContext ctx, ResetClearingRequest req, PostClearingRequest synthetic, Guid originalId, Guid ledgerId,
         JournalDocumentPoster.SeriesRow series, long lastNumber, long ledgerSeq, byte[] ledgerHash, JournalDocumentPoster.PeriodCheck period, DateTime postedAt,
         CancellationToken ct)

@@ -78,6 +78,7 @@ public sealed partial class PurchaseInvoiceCommands
         Guid? mirrorStockId = originalStockId is null ? null : Guid.NewGuid();
         List<PurchaseLink> mirrorLines = [];
         List<Guid> clearings = [];
+        DifferenceReset? differenceReset = null;
         DateOnly mirrorDate = default;
         StockDraft? stockDraft = null;
         var reversal = new DocumentReverser.ReverseMode(k.Command, k.MirrorType, "ORDER",
@@ -102,8 +103,7 @@ public sealed partial class PurchaseInvoiceCommands
                         if (!r.IsDBNull(19) && !clearings.Contains(r.GetGuid(19))) clearings.Add(r.GetGuid(19));
                     }
                 }
-                // the reversal of a foreign-currency stock invoice (the cost adjustment valued in the invoice currency, a clearing with a realised difference document) is not built; a credit note is reversed at its own values
-                var localCompany = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, req.CompanyId, token);
+                // a clearing with a difference document is reset with the mirror of that document (03, 5.4): the series of the mirror and its counter are locked here, before the chain heads (03, 5.6)
                 bool hasDifference = false;
                 if (clearings.Count > 0)
                     await using (var cmd = tx.Command("select exists (select 1 from core.clearing where tenant_id = @t and company_id = @c and clearing_id = any(@ids) and document_id is not null)"))
@@ -111,8 +111,18 @@ public sealed partial class PurchaseInvoiceCommands
                         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("ids", clearings.ToArray());
                         hasDifference = (bool)(await cmd.ExecuteScalarAsync(token))!;
                     }
-                if (hasDifference || (!k.Credit && originalStockId is not null && localCompany is not null && currency != localCompany.LocalCurrency))
-                    return Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/purchase_invoice_id", ("currency", currency), ("reason", "the reversal of a foreign-currency stock invoice"));
+                if (hasDifference)
+                {
+                    DateOnly resetDate = req.PostingDate ?? (DateOnly)original.Header["posting_date"]!;
+                    var early = await JournalDocumentPoster.CheckPeriodAsync(tx, tenantId, req.CompanyId, resetDate, ctx, false, token);
+                    if (early.Errors.Count > 0) return early.Errors[0];
+                    Guid ledgerId = await ClearingPoster.ReadDefaultLedgerAsync(tx, tenantId, req.CompanyId, token) ?? Guid.Empty;
+                    var series = await JournalDocumentPoster.ReadSeriesAsync(tx, tenantId, req.CompanyId, ClearingPoster.ResetDifferenceType, resetDate, ledgerId, token);
+                    if (series is null) return Error("SERIES.NO_ASSIGNMENT", "P2", "/purchase_invoice_id", ("document_type", ClearingPoster.ResetDifferenceType), ("posting_date", resetDate));
+                    long? last = await ClearingPoster.LockCounterAsync(tx, tenantId, req.CompanyId, series.SeriesId, early.FiscalYear!.Value, token);
+                    if (last is null) return Error("LIMIT.NUMBER_COUNTER_MISSING", "P7", "/purchase_invoice_id", ("series_code", series.SeriesCode), ("fiscal_year", early.FiscalYear));
+                    differenceReset = new DifferenceReset(series, last.Value, ledgerId, req.ReasonCode);
+                }
                 // position 1 of the lock order: the order rows, sorted
                 await using (var cmd = tx.Command(
                     "select purchase_order_id from core.purchase_order where tenant_id = @t and company_id = @c and purchase_order_id = any(@ids) order by purchase_order_id for update"))
@@ -196,7 +206,7 @@ public sealed partial class PurchaseInvoiceCommands
             {
                 int n = 0;
                 foreach (Guid clearing in clearings)
-                    (seq, hash) = await ResetClearingAsync(tx, tenantId, req.CompanyId, ctx, clearing, req.PurchaseInvoiceId, k.Command, ++n, date, fiscalYear, periodNo, at, seq, hash, token);
+                    (seq, hash) = await ResetClearingAsync(tx, tenantId, req.CompanyId, ctx, clearing, req.PurchaseInvoiceId, k.Command, ++n, date, fiscalYear, periodNo, at, seq, hash, token, differenceReset);
                 return (seq, hash);
             },
             // the mirror journal binds the digest of the mirror link rows and the row hash of the stock mirror, prepared under the LEDGER and CLEARING locks
@@ -315,24 +325,39 @@ public sealed partial class PurchaseInvoiceCommands
             "STOCK_REVERSAL", reasonCode, originalStockId, commandName);
     }
 
+    /// <summary>The series of the mirror of a difference document, its counter as locked (before the chain heads) and the ledger: what a reset of a clearing with a difference document needs (03, 5.6).</summary>
+    internal sealed class DifferenceReset(JournalDocumentPoster.SeriesRow series, long last, Guid ledgerId, string reasonCode)
+    {
+        public JournalDocumentPoster.SeriesRow Series { get; } = series;
+        public long Last { get; set; } = last;
+        public Guid LedgerId { get; } = ledgerId;
+        public string ReasonCode { get; } = reasonCode;
+    }
+
     /// <summary>
     /// The reset of one clearing that the invoice made (03, 5.4): a new clearing of type RESET with the mirrored items, opposite in sign. The open items get their cleared amounts and status back.
     /// </summary>
     internal static async Task<(long Seq, byte[] Hash)> ResetClearingAsync(
-        TenantTransaction tx, Guid tenantId, Guid companyId, CommandContext ctx, Guid clearingId, Guid invoiceId, string command, int number, DateOnly date, int fiscalYear, int periodNo, DateTime at, long seq0, byte[] hash0, CancellationToken ct)
+        TenantTransaction tx, Guid tenantId, Guid companyId, CommandContext ctx, Guid clearingId, Guid invoiceId, string command, int number, DateOnly date, int fiscalYear, int periodNo, DateTime at, long seq0, byte[] hash0, CancellationToken ct, DifferenceReset? difference = null)
     {
-        Guid account;
-        await using (var cmd = tx.Command("select account_id from core.clearing where tenant_id = @t and company_id = @c and clearing_id = @i"))
+        Guid account; Guid? differenceDocument;
+        await using (var cmd = tx.Command("select account_id, document_id from core.clearing where tenant_id = @t and company_id = @c and clearing_id = @i"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", clearingId);
-            account = (Guid)(await cmd.ExecuteScalarAsync(ct))!;
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            await rd.ReadAsync(ct);
+            account = rd.GetGuid(0); differenceDocument = rd.IsDBNull(1) ? null : rd.GetGuid(1);
         }
+        if (differenceDocument is not null && difference is null) throw new MatchRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
         var items = new List<(Guid Doc, int Line, string Currency, decimal Tc, decimal Lc, decimal Gc, decimal? Rc)>();
         await using (var cmd = tx.Command("select open_item_document_id, open_item_line_no, currency_tc, cleared_amount_tc, cleared_amount_lc, cleared_amount_gc, cleared_amount_rc from core.clearing_item where tenant_id = @t and company_id = @c and clearing_id = @i order by item_no"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", clearingId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct)) items.Add((r.GetGuid(0), r.GetInt32(1), r.GetString(2).Trim(), r.GetDecimal(3), r.GetDecimal(4), r.GetDecimal(5), r.IsDBNull(6) ? null : r.GetDecimal(6)));
+            // the item on the offset line of the difference document is not mirrored: the mirror of that document has an offset line of its own, cleared by the reset (03, 5.4)
+            while (await r.ReadAsync(ct))
+                if (r.GetGuid(0) != differenceDocument)
+                    items.Add((r.GetGuid(0), r.GetInt32(1), r.GetString(2).Trim(), r.GetDecimal(3), r.GetDecimal(4), r.GetDecimal(5), r.IsDBNull(6) ? null : r.GetDecimal(6)));
         }
         // the open items, locked in key order and read under the lock
         var rows = new Dictionary<(Guid, int), (decimal LineTc, decimal LineLc, decimal LineGc, decimal? LineRc, decimal ClearedTc, decimal ClearedLc, decimal ClearedGc, decimal? ClearedRc)>();
@@ -353,10 +378,23 @@ public sealed partial class PurchaseInvoiceCommands
         string baseKey = ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey;
         CommandContext rctx = ctx with { IdempotencyKey = $"{baseKey}#R{number}" };
         string matchingRef = invoiceId.ToString("D");
+        var synthetic = new PostClearingRequest(companyId, account, null, date, "AUTO_MATCH", matchingRef, null, []);
+        // D', the mirror of the difference document, posted before the clearing that points at it, under the LEDGER head that the reverser holds
+        ClearingPoster.MirrorBuilt? mirror = null;
+        if (differenceDocument is not null)
+        {
+            var period = await JournalDocumentPoster.CheckPeriodAsync(tx, tenantId, companyId, date, ctx, true, ct);
+            if (period.Errors.Count > 0) throw new MatchRejection(period.Errors[0]);
+            (long ledgerSeq, byte[] ledgerHash) = await ClearingPoster.LockLedgerHeadAsync(tx, tenantId, companyId, difference!.LedgerId, ct);
+            mirror = await ClearingPoster.PostMirrorAsync(tx, tenantId, rctx, new ResetClearingRequest(companyId, clearingId, date, difference.ReasonCode, null), synthetic, differenceDocument.Value, difference.LedgerId,
+                difference.Series, difference.Last, ledgerSeq, ledgerHash, period, at, ct);
+            difference.Last++;
+            if (mirror.Errors.Count > 0) throw new MatchRejection(mirror.Errors[0]);
+        }
         var body = new Dictionary<string, object?>
         {
             ["clearing_id"] = resetId, ["clearing_type"] = "RESET", ["clearing_date"] = date, ["fiscal_year"] = fiscalYear, ["fiscal_period"] = periodNo, ["cleared_at"] = at, ["account_id"] = account,
-            ["partner_id"] = null, ["document_id"] = null, ["reset_of_clearing_id"] = clearingId, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef, ["source_system"] = ctx.SourceSystem,
+            ["partner_id"] = null, ["document_id"] = mirror?.DocumentId, ["reset_of_clearing_id"] = clearingId, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef, ["source_system"] = ctx.SourceSystem,
             ["idempotency_key"] = rctx.IdempotencyKey, ["command_name"] = command, ["cleared_by"] = ctx.Actor, ["correlation_id"] = ctx.CorrelationId
         };
         var itemRows = items.Select((i, n) => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
@@ -364,9 +402,14 @@ public sealed partial class PurchaseInvoiceCommands
             ["tenant_id"] = tenantId, ["company_id"] = companyId, ["clearing_id"] = resetId, ["item_no"] = n + 1, ["clearing_date"] = date, ["open_item_document_id"] = i.Doc, ["open_item_line_no"] = i.Line,
             ["currency_tc"] = i.Currency, ["cleared_amount_tc"] = -i.Tc, ["cleared_amount_lc"] = -i.Lc, ["cleared_amount_gc"] = -i.Gc, ["cleared_amount_rc"] = i.Rc is null ? null : -i.Rc
         }).ToList();
-        byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, hash0, body, ClearingHash2.ItemsDigest(itemRows), null);
-        var synthetic = new PostClearingRequest(companyId, account, null, date, "AUTO_MATCH", matchingRef, null, []);
-        await ClearingPoster.InsertClearingAsync(tx, tenantId, synthetic, rctx, resetId, null, seq, fiscalYear, periodNo, at, hash0, rowHash, "RESET", clearingId, command, ct);
+        if (mirror?.Offset is { } own)
+            itemRows.Add(new Dictionary<string, object?>
+            {
+                ["tenant_id"] = tenantId, ["company_id"] = companyId, ["clearing_id"] = resetId, ["item_no"] = itemRows.Count + 1, ["clearing_date"] = date, ["open_item_document_id"] = mirror.DocumentId,
+                ["open_item_line_no"] = own.LineNo, ["currency_tc"] = own.Currency, ["cleared_amount_tc"] = 0m, ["cleared_amount_lc"] = own.Lc, ["cleared_amount_gc"] = own.Gc, ["cleared_amount_rc"] = own.Rc
+            });
+        byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, hash0, body, ClearingHash2.ItemsDigest(itemRows), mirror?.RowHash);
+        await ClearingPoster.InsertClearingAsync(tx, tenantId, synthetic, rctx, resetId, mirror?.DocumentId, seq, fiscalYear, periodNo, at, hash0, rowHash, "RESET", clearingId, command, ct);
         for (int n = 0; n < items.Count; n++)
         {
             var i = items[n];
@@ -378,6 +421,12 @@ public sealed partial class PurchaseInvoiceCommands
             string status = ClearingRules.StatusOf(new OpenLine(row.LineTc, row.LineLc, row.LineGc, row.LineRc, 0m, 0m, 0m, null), newTc, newLc, newGc, newRc);
             rows[(i.Doc, i.Line)] = (row.LineTc, row.LineLc, row.LineGc, row.LineRc, newTc, newLc, newGc, newRc);
             await ClearingPoster.UpdateOpenItemAsync(tx, tenantId, companyId, i.Doc, i.Line, resetId, status, newTc, newLc, newGc, newRc, ct);
+        }
+        if (mirror?.Offset is { } offset)
+        {
+            // the offset line of D' is cleared as a whole by this reset, like any zero-TC offset line
+            await ClearingPoster.InsertItemAsync(tx, tenantId, synthetic, resetId, items.Count + 1, mirror.DocumentId, offset.LineNo, offset.Currency, 0m, offset.Lc, offset.Gc, offset.Rc, ct);
+            await ClearingPoster.UpdateOpenItemAsync(tx, tenantId, companyId, mirror.DocumentId, offset.LineNo, resetId, "CLEARED", 0m, offset.Lc, offset.Gc, offset.Rc, ct);
         }
         await ClearingPoster.MoveHeadAsync(tx, tenantId, companyId, ClearingHash2.ChainType, "", seq, rowHash, ClearingHash2.Version, ct);
         await CommandSupport.WriteOutboxAsync(tx, tenantId, companyId, ctx, "clearing.reset", "CLEARING", $"{companyId:D}/{resetId:D}", "RESET", at, isAudit: true,

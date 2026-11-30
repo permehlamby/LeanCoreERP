@@ -1474,14 +1474,24 @@ public class FulfilmentTests
         await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-20', 7.2), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-20', 0.9); " +
             "insert into core.number_series (tenant_id, company_id, series_id, series_code, prefix, include_fiscal_year, separator, number_length, is_legal) values (@t, @c, @s, 'GL-CLR', 'CL', true, '-', 6, true); " +
             "insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) values (@t, @c, 'CLEARING', @s, date '2026-01-01', 'test'); " +
-            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s, 2026, 0)", ("c", t.CompanyId), ("s", clrSeries));
+            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s, 2026, 0); " +
+            "insert into core.number_series (tenant_id, company_id, series_id, series_code, prefix, include_fiscal_year, separator, number_length, is_legal) values (@t, @c, @s2, 'GL-CLRR', 'CR', true, '-', 6, true); " +
+            "insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) values (@t, @c, 'CLEARING_RESET', @s2, date '2026-01-01', 'test'); " +
+            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s2, 2026, 0)", ("c", t.CompanyId), ("s", clrSeries), ("s2", Guid.NewGuid()));
         var invoiced = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
             new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 125, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 10, 100, pur.Code, 25)]));
         Assert.True(invoiced.Status == CommandStatus.Ok, Describe(invoiced));
         Assert.Equal((700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
         Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.clearing where tenant_id = @t and document_id is not null and clearing_method = 'AUTO_MATCH'"));
-        Assert.Equal(["LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new PurchaseInvoiceCommands(t.App).ReverseAsync(t.TenantId, Ctx(s, "ri1", "purchase.invoice"),
-            new(t.CompanyId, invoiced.Value!.PurchaseInvoiceId, "CORRECTION"))));
+        // the reversal of the invoice resets the clearing and reverses its exchange difference with the mirror of the difference document: GR/IR is the receipt alone again, the difference is gone
+        var reversedInvoice = await new PurchaseInvoiceCommands(t.App).ReverseAsync(t.TenantId, Ctx(s, "ri1", "purchase.invoice"), new(t.CompanyId, invoiced.Value!.PurchaseInvoiceId, "CORRECTION"));
+        Assert.True(reversedInvoice.Status == CommandStatus.Ok, Describe(reversedInvoice));
+        Assert.Equal((700m, -700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr),
+            await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED'")));
+        invoiced = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i2", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-2", new DateOnly(2026, 3, 20), "USD", 125, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 10, 100, pur.Code, 25)]));
+        Assert.True(invoiced.Status == CommandStatus.Ok, Describe(invoiced));
+        Assert.Equal((700m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
 
         // a credit note of 40 USD at 7.3: stock goes out at the book value of the receipt (40 x 7.0 = 280), the 12 DKK to 40 x 7.3 = 292 is the exchange difference, not a stock value
         await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-25', 7.3), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-25', 0.9)");
@@ -1523,6 +1533,10 @@ public class FulfilmentTests
                 [new PurchaseCreditLineInput("C1", 1, 20, 5, ReturnId: second.Value!.DocumentId, ReturnLineNo: 1, Quantity: 2)]));
         Assert.True(returnCredit.Status == CommandStatus.Ok, Describe(returnCredit));
         Assert.Equal((560m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+        // its reversal resets the clearing with the return and the exchange difference: the debit item of the return is open again
+        var unreturnCredit = await new PurchaseInvoiceCommands(t.App).ReverseCreditNoteAsync(t.TenantId, Ctx(s, "rrc", "purchase.invoice"), new(t.CompanyId, returnCredit.Value!.CreditNoteId, "CORRECTION"));
+        Assert.True(unreturnCredit.Status == CommandStatus.Ok, Describe(unreturnCredit));
+        Assert.Equal((560m, 140m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
         foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
