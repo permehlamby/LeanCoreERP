@@ -22,10 +22,10 @@ public sealed partial class ChainVerifier
             "purchase_order_id, purchase_order_line_no, item_id, quantity, unit_code, base_quantity, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, unit_price, currency, stock_document_line_count, value_lc"),
         new(FulfilmentHash2.SalesReturn, "sales_return", "sales_return_line", "return_id", "return_number", "return_date", "customer_partner_id", "reversal_of_return_id", "null::text", "null::text",
             "sales-returns:post", "sales-returns:reverse", true,
-            "delivery_id, delivery_line_no, sales_order_id, sales_order_line_no, item_id, quantity, unit_code, base_quantity, reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc, dropship_confirmation_id"),
+            "coalesce(delivery_id, dropship_confirmation_id), coalesce(delivery_line_no, 1), sales_order_id, sales_order_line_no, item_id, quantity, unit_code, base_quantity, reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc, dropship_confirmation_id"),
         new(FulfilmentHash2.PurchaseReturn, "purchase_return", "purchase_return_line", "return_id", "return_number", "return_date", "supplier_partner_id", "reversal_of_return_id", "null::text", "null::text",
             "purchase-returns:post", "purchase-returns:reverse", true,
-            "receipt_id, receipt_line_no, purchase_order_id, purchase_order_line_no, item_id, quantity, unit_code, base_quantity, reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc, dropship_confirmation_id")
+            "coalesce(receipt_id, dropship_confirmation_id), coalesce(receipt_line_no, 1), purchase_order_id, purchase_order_line_no, item_id, quantity, unit_code, base_quantity, reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc, dropship_confirmation_id")
     ];
 
     /// <summary>
@@ -52,7 +52,7 @@ public sealed partial class ChainVerifier
             var headers = new List<(long Seq, byte[] Prev, byte[] Row, int Version, int LineCount, Guid? Stock, Guid Id, Dictionary<string, object?> Body)>();
             await using (var cmd = tx.Command(
                 $"select chain_seq, prev_hash, row_hash, hash_version, {table.Id}, {table.Number}, number_series_id, fiscal_year, sequence_no, {table.Date}, {table.Party}, warehouse_id, {table.Ref1}, {table.Ref2}, " +
-                $"stock_document_id, {table.Reversal}, reason_code, origin, migration_batch_id, source_system, source_document_ref, posted_at, idempotency_key, posted_by, correlation_id, line_count, line_digest " +
+                $"{(table.Return ? "coalesce(stock_document_id, journal_document_id)" : "stock_document_id")}, {table.Reversal}, reason_code, origin, migration_batch_id, source_system, source_document_ref, posted_at, idempotency_key, posted_by, correlation_id, line_count, line_digest " +
                 $"from core.{table.Header} where tenant_id = @t and company_id = @c"))
             {
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId);
@@ -152,6 +152,16 @@ public sealed partial class ChainVerifier
             await using (var cmd = tx.Command("select document_id, detail_digest from core.journal_document where tenant_id = @t and company_id = @c and document_id = any(@ids)"))
             {
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("ids", dropshipHeaders.Select(h => h.Journal).ToArray());
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct)) stockDigest[r.GetGuid(0)] = r.IsDBNull(1) ? null : (byte[])r[1];
+            }
+
+        // the journal of a dropship return is named in the slot of the derived document: its digest binds the row hash like a stock document does
+        var unknownDerived = docs.Where(d => d.Stock is { } s && !stockDigest.ContainsKey(s)).Select(d => d.Stock!.Value).Distinct().ToArray();
+        if (unknownDerived.Length > 0)
+            await using (var cmd = tx.Command("select document_id, detail_digest from core.journal_document where tenant_id = @t and company_id = @c and document_id = any(@ids)"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("ids", unknownDerived);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 while (await r.ReadAsync(ct)) stockDigest[r.GetGuid(0)] = r.IsDBNull(1) ? null : (byte[])r[1];
             }

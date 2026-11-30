@@ -1338,6 +1338,67 @@ public class FulfilmentTests
     }
 
     [Fact]
+    public async Task ADropshipConfirmationIsReturnedByASalesReturnWithJournalAndAPurchaseReturnWithoutAndBothAreReversible()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await t.ExecuteAsync("""
+            insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by)
+              select @t, @c, m.ty, (select series_id from core.number_series where tenant_id = @t and series_code = m.sc), date '2026-01-01', 'test'
+                from (values ('DROPSHIP_CONFIRMATION', 'FUL'), ('DROPSHIP_COST', 'STJ')) m(ty, sc)
+            """);
+        var (_, so) = await DropshipOrdersAsync(s, 10, 30, 50);
+        var dropship = new DropshipCommands(t.App);
+        var confirmed = (await dropship.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!.Confirmations[0];
+        var returns = new ReturnCommands(t.App);
+        Task<CommandResult<FulfilmentResult>> SalesReturn(string key, decimal qty) => returns.PostSalesReturnAsync(t.TenantId, Ctx(s, key, "sales.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", Guid.Empty, 0, qty, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+        Task<CommandResult<FulfilmentResult>> PurchaseReturn(string key, decimal qty) => returns.PostPurchaseReturnAsync(t.TenantId, Ctx(s, key, "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", Guid.Empty, 0, qty, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+        Assert.Equal((300m, -300m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+
+        // a sales return of 4: 4 of 10 is 120 of the value 300: Dr the clearing account, Cr COGS, no stock moves
+        var r1 = await SalesReturn("sr1", 4);
+        Assert.True(r1.Status == CommandStatus.Ok, Describe(r1));
+        Assert.Equal((180m, -180m, 120m, 6m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr), r1.Value!.Lines[0].ValueLc ?? 0m, r1.Value.Lines[0].OpenBaseQuantity));
+        Assert.Null(r1.Value.StockDocumentId);
+        Assert.Equal(["ORDER.RETURN_EXCEEDS_DELIVERED"], Codes(await SalesReturn("sr2", 7)));
+        var replay = await SalesReturn("sr1", 4);
+        Assert.True(replay.IdempotentReplay && replay.Value!.DocumentId == r1.Value.DocumentId, Describe(replay));
+
+        // the return that completes the confirmation takes the rest of its value
+        var r2 = await SalesReturn("sr3", 6);
+        Assert.True(r2.Status == CommandStatus.Ok, Describe(r2));
+        Assert.Equal(0m, await BalanceAsync(s, s.Cogs));
+        Assert.Equal(180m, r2.Value!.Lines[0].ValueLc ?? 0m);
+
+        // the purchase side is capped by the confirmed quantity too and posts no journal
+        long journalsBefore = await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t");
+        var p1 = await PurchaseReturn("pr1", 3);
+        Assert.True(p1.Status == CommandStatus.Ok, Describe(p1));
+        Assert.Null(p1.Value!.JournalDocumentId);
+        Assert.Equal(journalsBefore, await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t"));
+        Assert.Equal(["ORDER.RETURN_EXCEEDS_DELIVERED"], Codes(await PurchaseReturn("pr2", 8)));
+
+        // a confirmation that is returned cannot be reversed, and the returns are reversed in turn
+        Assert.Equal(["ORDER.DELIVERY_RETURNED"], Codes(await dropship.ReverseAsync(t.TenantId, Ctx(s, "x0", "dropship.confirm"), new(t.CompanyId, confirmed.ConfirmationId, "CORRECTION"))));
+        var back = await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs1", "sales.return"), new(t.CompanyId, r1.Value.DocumentId, "CORRECTION"));
+        Assert.True(back.Status == CommandStatus.Ok, Describe(back));
+        Assert.Equal(120m, await BalanceAsync(s, s.Cogs));
+        Assert.Equal(["ORDER.RETURN_ALREADY_REVERSED"], Codes(await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs2", "sales.return"), new(t.CompanyId, r1.Value.DocumentId, "CORRECTION"))));
+        Assert.Equal(CommandStatus.Ok, (await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs3", "sales.return"), new(t.CompanyId, r2.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal(CommandStatus.Ok, (await returns.ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "rp1", "purchase.return"), new(t.CompanyId, p1.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal((300m, -300m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        var reversed = await dropship.ReverseAsync(t.TenantId, Ctx(s, "x1", "dropship.confirm"), new(t.CompanyId, confirmed.ConfirmationId, "CORRECTION"));
+        Assert.True(reversed.Status == CommandStatus.Ok, Describe(reversed));
+        foreach (string chain in new[] { "LEDGER", "FULFILMENT" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
     public async Task ACreditNoteCanCreditLinesOfSeveralInvoicesOfOneSupplier()
     {
         var s = await SetupAsync();

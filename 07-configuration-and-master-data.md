@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2br Returns of dropship confirmations, first slice (F-IMPL-112, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 5.4, 5.6 and 13.2bk, 13.2bq.
+
+1. **Built.** Migration 0068. A sales return and a purchase return name a confirmation; the sales return posts the journal, the purchase return does not; the caps, the value share, the reversal of each, the chain verification.
+2. **Choices.** One journal for the pair (on the sales side) so that the event is counted once. The pair rule of 5.6 is not enforced.
+3. **Not built.** The pair reversal, the clearing of the debit item against the credit of the confirmation, the credit note by return.
+
 ### 13.2bq Credit note, write-off and query of dropship items (F-IMPL-111, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 11, 7.3, 7.5, 8 and 13.2bp. No migration.

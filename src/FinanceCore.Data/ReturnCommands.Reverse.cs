@@ -48,7 +48,7 @@ public sealed partial class ReturnCommands
                     if (!earlier.Fingerprint.AsSpan().SequenceEqual(fingerprint)) return Reject(Error("IDEMPOTENCY.KEY_REUSED_DIFFERENT_REQUEST", "P1", "idempotency_key"));
                     return earlier.EntityId is null
                         ? CommandResult<FulfilmentResult>.Failed(Error("SYSTEM.REPLAY_RESULT_MISSING", "P1", ""))
-                        : CommandResult<FulfilmentResult>.Ok(await LoadAsync(tx, kind, tenantId, req.CompanyId, earlier.EntityId.Value, null, ct), earlier.CommandLogId, replay: true);
+                        : CommandResult<FulfilmentResult>.Ok(await LoadAnyAsync(tx, kind, tenantId, req.CompanyId, earlier.EntityId.Value, ct), earlier.CommandLogId, replay: true);
                 }
                 return await ReverseCoreAsync(tx, kind, commandName, tenantId, ctx, req, fingerprint, ct);
             }
@@ -85,6 +85,17 @@ public sealed partial class ReturnCommands
         if (mirror) return Reject(Error("REVERSAL.TYPE_NOT_REVERSIBLE", "P2", "/return_id", ("reason", "a reversal document is not reversed")));
         if (status != "posted") return Reject(Error("ORDER.RETURN_ALREADY_REVERSED", "P2", "/return_id"));
         DateOnly date = req.PostingDate ?? originalDate;
+
+        // a return of a dropship confirmation has no stock document: its own path (11, 5.6)
+        {
+            await using var cmd = tx.Command($"select exists (select 1 from core.{kind.Line} where tenant_id = @t and company_id = @c and return_id = @i and dropship_confirmation_id is not null), (select journal_document_id from core.{kind.Header} where tenant_id = @t and company_id = @c and return_id = @i)");
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", originalId);
+            await using var dr = await cmd.ExecuteReaderAsync(ct);
+            await dr.ReadAsync(ct);
+            bool isDropship = dr.GetBoolean(0); Guid? dropshipJournal = dr.IsDBNull(1) ? null : dr.GetGuid(1);
+            await dr.CloseAsync();
+            if (isDropship) return await ReverseDropshipAsync(tx, kind, commandName, tenantId, ctx, req, fingerprint, party, dropshipJournal, date, ct);
+        }
 
         var original = new List<OriginalLine>();
         await using (var cmd = tx.Command(

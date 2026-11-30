@@ -38,15 +38,15 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
     private static readonly Kind PurchaseKind = new(false, OrderKind.Purchase, ReturnRules.PurchasePermission, "purchase-returns:post", FulfilmentHash2.PurchaseReturn, "purchase_return", "purchase_return_line",
         "supplier_partner_id", "purchase_receipt", "purchase_receipt_line", "receipt_id", "purchase_order_id", "purchase_order_line_no", "receipt_line_no", "OUT", "PURCHASE_RETURN");
 
-    private sealed record In(string LineRef, Guid SourceId, int SourceLineNo, decimal Quantity, string UnitCode, string ReasonCode, string? Disposition, Guid? LocationId);
+    private sealed record In(string LineRef, Guid SourceId, int SourceLineNo, decimal Quantity, string UnitCode, string ReasonCode, string? Disposition, Guid? LocationId, Guid? ConfirmationId = null);
 
     public Task<CommandResult<FulfilmentResult>> PostSalesReturnAsync(Guid tenantId, CommandContext ctx, PostSalesReturnRequest req, CancellationToken ct = default) =>
         PostAsync(SalesKind, tenantId, ctx, req.CompanyId, req.ReturnDate, req.SourceDocumentRef,
-            (req.Lines ?? []).Select(l => new In(l.LineRef, l.DeliveryId, l.DeliveryLineNo, l.Quantity, l.UnitCode, l.ReasonCode, l.Disposition, l.LocationId)).ToList(), ReturnRules.Fingerprint(req), ct);
+            (req.Lines ?? []).Select(l => new In(l.LineRef, l.DeliveryId, l.DeliveryLineNo, l.Quantity, l.UnitCode, l.ReasonCode, l.Disposition, l.LocationId, l.DropshipConfirmationId)).ToList(), ReturnRules.Fingerprint(req), ct);
 
     public Task<CommandResult<FulfilmentResult>> PostPurchaseReturnAsync(Guid tenantId, CommandContext ctx, PostPurchaseReturnRequest req, CancellationToken ct = default) =>
         PostAsync(PurchaseKind, tenantId, ctx, req.CompanyId, req.ReturnDate, req.SourceDocumentRef,
-            (req.Lines ?? []).Select(l => new In(l.LineRef, l.ReceiptId, l.ReceiptLineNo, l.Quantity, l.UnitCode, l.ReasonCode, l.Disposition, l.LocationId)).ToList(), ReturnRules.Fingerprint(req), ct);
+            (req.Lines ?? []).Select(l => new In(l.LineRef, l.ReceiptId, l.ReceiptLineNo, l.Quantity, l.UnitCode, l.ReasonCode, l.Disposition, l.LocationId, l.DropshipConfirmationId)).ToList(), ReturnRules.Fingerprint(req), ct);
 
     private async Task<CommandResult<FulfilmentResult>> PostAsync(
         Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, List<In> lines, byte[] fingerprint, CancellationToken ct)
@@ -60,13 +60,15 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
         {
             In l = lines[i];
             if (string.IsNullOrWhiteSpace(l.LineRef) || l.LineRef.Length > 100) Invalid($"/lines/{i}/line_ref", "required, at most 100 characters");
-            if (l.SourceId == Guid.Empty || l.SourceLineNo < 1) Invalid($"/lines/{i}/source", "a " + (kind.Sales ? "delivery" : "receipt") + " and a line number");
+            if (l.ConfirmationId is null && (l.SourceId == Guid.Empty || l.SourceLineNo < 1)) Invalid($"/lines/{i}/source", "a " + (kind.Sales ? "delivery" : "receipt") + " and a line number");
             if (l.Quantity <= 0m || Math.Round(l.Quantity, 6) != l.Quantity) Invalid($"/lines/{i}/quantity", "more than 0, at most 6 fraction digits");
             if (string.IsNullOrWhiteSpace(l.UnitCode)) Invalid($"/lines/{i}/unit_code", "required");
             if (string.IsNullOrWhiteSpace(l.ReasonCode) || l.ReasonCode.Length > 50) Invalid($"/lines/{i}/reason_code", "required, at most 50 characters");
-            if (lines.Take(i).Any(x => x.SourceId == l.SourceId && x.SourceLineNo == l.SourceLineNo)) Invalid($"/lines/{i}/source", "one line for each line of the " + (kind.Sales ? "delivery" : "receipt"));
+            if (l.ConfirmationId is null && lines.Take(i).Any(x => x.SourceId == l.SourceId && x.SourceLineNo == l.SourceLineNo)) Invalid($"/lines/{i}/source", "one line for each line of the " + (kind.Sales ? "delivery" : "receipt"));
         }
         if (sourceRef?.Length > 100) Invalid("/source_document_ref", "at most 100 characters");
+        if (lines.Any(x => x.ConfirmationId is not null) && lines.Any(x => x.ConfirmationId is null)) Invalid("/lines", "a return names deliveries or receipts, or dropship confirmations, not both (11, 5.4)");
+        if (lines.Select(x => x.ConfirmationId).Where(x => x is not null).GroupBy(x => x).Any(gr => gr.Count() > 1)) Invalid("/lines", "one line for each confirmation");
         if (errors.Count > 0) return CommandResult<FulfilmentResult>.Rejected(errors);
 
         for (int attempt = 0; ; attempt++)
@@ -80,7 +82,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
                     if (!earlier.Fingerprint.AsSpan().SequenceEqual(fingerprint)) return Reject(Error("IDEMPOTENCY.KEY_REUSED_DIFFERENT_REQUEST", "P1", "idempotency_key"));
                     return earlier.EntityId is null
                         ? CommandResult<FulfilmentResult>.Failed(Error("SYSTEM.REPLAY_RESULT_MISSING", "P1", ""))
-                        : CommandResult<FulfilmentResult>.Ok(await LoadAsync(tx, kind, tenantId, companyId, earlier.EntityId.Value, null, ct), earlier.CommandLogId, replay: true);
+                        : CommandResult<FulfilmentResult>.Ok(await LoadAnyAsync(tx, kind, tenantId, companyId, earlier.EntityId.Value, ct), earlier.CommandLogId, replay: true);
                 }
                 return await PostCoreAsync(tx, kind, tenantId, ctx, companyId, date, sourceRef, lines, fingerprint, ct);
             }
@@ -110,6 +112,8 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
         if (company is null) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/company_id", ("company_id", companyId)));
         if (company.Status != "ACTIVE") return Reject(Error("COMPANY.NOT_ACTIVE", "P2", "/company_id", ("status", company.Status)));
         var errors = new List<CommandError>();
+
+        if (lines.Any(x => x.ConfirmationId is not null)) return await PostDropshipCoreAsync(tx, kind, tenantId, ctx, companyId, date, sourceRef, lines, fingerprint, ct);
 
         // the delivery or receipt lines that are returned
         var sources = new Dictionary<(Guid, int), Source>();
