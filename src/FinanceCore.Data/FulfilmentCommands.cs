@@ -107,10 +107,17 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
     /// The invoiced goods that are not received yet and that this receipt covers (11, 7.1): per receipt line the invoice lines of its order line that are waiting (TWO_WAY, a GR/IR debit with no receipt),
     /// oldest first, each with what is left of its quantity and of its value. The covered value of a piece is its share of the invoice value; the piece that takes the rest of a line takes the rest of its value.
     /// </summary>
-    private static async Task<Dictionary<int, List<CoverPiece>>> PlanCoverageAsync(TenantTransaction tx, Guid tenantId, Guid companyId, List<Work> work, int lcScale, CancellationToken ct)
+    private static async Task<Dictionary<int, List<CoverPiece>>> PlanCoverageAsync(TenantTransaction tx, Guid tenantId, Guid companyId, List<Work> work, int lcScale, string? fxCurrency, CancellationToken ct)
     {
         var result = new Dictionary<int, List<CoverPiece>>();
         var rowsOf = new Dictionary<(Guid, int), List<PendingInvoiceRow>>();
+        int tcScale = lcScale;
+        if (fxCurrency is not null)
+            await using (var scaleCmd = tx.Command("select minor_units from platform.ref_currency where currency_code = @c"))
+            {
+                scaleCmd.Parameters.AddWithValue("c", fxCurrency);
+                tcScale = Convert.ToInt32(await scaleCmd.ExecuteScalarAsync(ct) ?? 2, CultureInfo.InvariantCulture);
+            }
         foreach (Work w in work.Where(x => x.Stocked))
         {
             var key = (w.Input.OrderId, w.Input.OrderLineNo);
@@ -118,7 +125,7 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
             {
                 rows = [];
                 await using var cmd = tx.Command(
-                    "select l.purchase_invoice_id, l.line_no, h.journal_document_id, l.journal_line_no, l.base_quantity, l.unreceived_gr_ir_lc, " +
+                    "select l.purchase_invoice_id, l.line_no, h.journal_document_id, l.journal_line_no, l.base_quantity, l.unreceived_gr_ir_lc, l.net_amount, " +
                     "coalesce((select sum(c.covered_quantity) from core.purchase_invoice_coverage c where c.tenant_id = l.tenant_id and c.company_id = l.company_id and c.purchase_invoice_id = l.purchase_invoice_id and c.invoice_line_no = l.line_no), 0), " +
                     "coalesce((select sum(c.covered_value_lc) from core.purchase_invoice_coverage c where c.tenant_id = l.tenant_id and c.company_id = l.company_id and c.purchase_invoice_id = l.purchase_invoice_id and c.invoice_line_no = l.line_no), 0) " +
                     "from core.purchase_invoice_line l join core.purchase_invoice h on h.tenant_id = l.tenant_id and h.company_id = l.company_id and h.purchase_invoice_id = l.purchase_invoice_id " +
@@ -128,7 +135,7 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("o", key.Item1); cmd.Parameters.AddWithValue("n", key.Item2);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 while (await r.ReadAsync(ct))
-                    rows.Add(new PendingInvoiceRow(r.GetGuid(0), r.GetInt32(1), r.GetGuid(2), r.GetInt32(3), r.GetDecimal(4), r.GetDecimal(5), r.GetDecimal(4) - r.GetDecimal(6), r.GetDecimal(5) - r.GetDecimal(7)));
+                    rows.Add(new PendingInvoiceRow(r.GetGuid(0), r.GetInt32(1), r.GetGuid(2), r.GetInt32(3), r.GetDecimal(4), r.GetDecimal(5), r.GetDecimal(4) - r.GetDecimal(7), r.GetDecimal(5) - r.GetDecimal(8), r.GetDecimal(6)));
                 rowsOf[key] = rows;
             }
             decimal need = w.BaseQuantity;
@@ -139,8 +146,11 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
                 if (row.QtyLeft <= 0m) continue;
                 decimal take = Math.Min(need, row.QtyLeft);
                 decimal value = take == row.QtyLeft ? row.ValueLeft : Math.Min(row.ValueLeft, Math.Round(row.Value * take / row.Qty, lcScale, MidpointRounding.AwayFromZero));
+                // the value in the transaction currency of a foreign-currency invoice: the share of the net amount by the cumulative quantity, so the pieces of a line add up to it (a local invoice: the same as the local value)
+                decimal coveredBefore = row.Qty - row.QtyLeft, tcBefore = Math.Round(row.NetTc * coveredBefore / row.Qty, tcScale, MidpointRounding.AwayFromZero);
+                decimal tc = fxCurrency is null ? value : Math.Round(row.NetTc * (coveredBefore + take) / row.Qty, tcScale, MidpointRounding.AwayFromZero) - tcBefore;
                 row.QtyLeft -= take; row.ValueLeft -= value; need -= take;
-                pieces.Add(new CoverPiece(row.InvoiceId, row.LineNo, row.Journal, row.JournalLine, take, value));
+                pieces.Add(new CoverPiece(row.InvoiceId, row.LineNo, row.Journal, row.JournalLine, take, value, tc));
             }
             if (pieces.Count > 0) result[w.Index] = pieces;
         }
@@ -160,14 +170,14 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
     }
 
     /// <summary>The part of an invoice line that a receipt line covers (11, 7.1): the invoice line, its GR/IR item, the quantity and the value of the invoice.</summary>
-    private sealed record CoverPiece(Guid InvoiceId, int InvoiceLineNo, Guid InvoiceJournal, int JournalLineNo, decimal Qty, decimal Value);
+    private sealed record CoverPiece(Guid InvoiceId, int InvoiceLineNo, Guid InvoiceJournal, int JournalLineNo, decimal Qty, decimal Value, decimal Tc);
 
     private sealed record CoverageRow(Guid InvoiceId, int InvoiceLineNo, int WorkIndex, decimal Qty, decimal Value, Guid ClearingId);
 
-    private sealed class PendingInvoiceRow(Guid invoiceId, int lineNo, Guid journal, int journalLine, decimal qty, decimal value, decimal qtyLeft, decimal valueLeft)
+    private sealed class PendingInvoiceRow(Guid invoiceId, int lineNo, Guid journal, int journalLine, decimal qty, decimal value, decimal qtyLeft, decimal valueLeft, decimal netTc)
     {
         public Guid InvoiceId { get; } = invoiceId; public int LineNo { get; } = lineNo; public Guid Journal { get; } = journal; public int JournalLine { get; } = journalLine;
-        public decimal Qty { get; } = qty; public decimal Value { get; } = value; public decimal QtyLeft { get; set; } = qtyLeft; public decimal ValueLeft { get; set; } = valueLeft;
+        public decimal Qty { get; } = qty; public decimal Value { get; } = value; public decimal QtyLeft { get; set; } = qtyLeft; public decimal ValueLeft { get; set; } = valueLeft; public decimal NetTc { get; } = netTc;
     }
 
     private sealed class CoverRejection(CommandError error) : Exception("cover rejected")
@@ -347,11 +357,11 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
         {
             var stockInputs = new List<StockLineInput>();
             var values = new Dictionary<int, decimal>();
+            var valuesLc = new Dictionary<int, decimal>();   // the local value of a covered line in a foreign currency: that of the invoice, not the rate of the receipt date
             var sources = new Dictionary<int, string>();
             var requestWork = new List<int>();   // the work of every request line of the stock document
             bool purchase = kind.Order.Kind == "PURCHASE";
-            covers = purchase ? await PlanCoverageAsync(tx, tenantId, companyId, work, lcScale, ct) : [];
-            if (fxCurrency is not null && covers.Count > 0) throw new CoverRejection(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P4", "/lines", ("currency", fxCurrency), ("reason", "an invoice before receipt covers the receipt")));
+            covers = purchase ? await PlanCoverageAsync(tx, tenantId, companyId, work, lcScale, fxCurrency, ct) : [];
 int valueScale = lcScale;            if (fxCurrency is not null)                await using (var scaleCmd = tx.Command("select minor_units from platform.ref_currency where currency_code = @c"))                {                    scaleCmd.Parameters.AddWithValue("c", fxCurrency);                    valueScale = Convert.ToInt32(await scaleCmd.ExecuteScalarAsync(ct) ?? 2, CultureInfo.InvariantCulture);                }
             foreach (Work w in work.Where(w => w.Stocked))
             {
@@ -367,18 +377,19 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                     continue;
                 }
                 // a receipt line that an earlier invoice covers is split: the covered units at the invoice value (source INVOICE), the rest at the order price (11, 7.1, 10, 5.6.1)
-                decimal coveredBase = pieces.Sum(x => x.Qty), coveredValue = pieces.Sum(x => x.Value), factor = w.BaseQuantity / w.Input.Quantity;
+                decimal coveredBase = pieces.Sum(x => x.Qty), coveredValue = pieces.Sum(x => x.Value), coveredTc = pieces.Sum(x => x.Tc), factor = w.BaseQuantity / w.Input.Quantity;
                 decimal coveredQty = coveredBase / factor, restQty = w.Input.Quantity - coveredQty;
                 if (Math.Round(coveredQty, 6) != coveredQty || coveredQty * factor != coveredBase || Math.Round(restQty, 6) != restQty)
                     throw new CoverRejection(Error("LIMIT.RECEIPT_SPLIT_UNIT_NOT_BUILT", "P4", $"/lines/{w.Index}/quantity", ("unit_code", w.Input.UnitCode)));
-                stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, coveredQty, w.Input.UnitCode, w.Input.LocationId));
-                requestWork.Add(w.Index); values[first] = coveredValue; sources[first] = "INVOICE";
+                stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, coveredQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency));
+                requestWork.Add(w.Index); values[first] = fxCurrency is null ? coveredValue : coveredTc; sources[first] = "INVOICE";
+                if (fxCurrency is not null) valuesLc[first] = coveredValue;
                 int count = 1;
                 if (restQty > 0m)
                 {
-                    stockInputs.Add(new StockLineInput(w.Input.LineRef + "#R", w.ItemId, w.Warehouse!.Value, restQty, w.Input.UnitCode, w.Input.LocationId));
+                    stockInputs.Add(new StockLineInput(w.Input.LineRef + "#R", w.ItemId, w.Warehouse!.Value, restQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency));
                     requestWork.Add(w.Index);
-                    values[first + 1] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity - coveredBase, lcScale);
+                    values[first + 1] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity - coveredBase, valueScale);
                     count = 2;
                 }
                 stockMap[w.Index] = (first, count);
@@ -419,9 +430,9 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                     var adds = new Dictionary<(Guid, int), (decimal Tc, decimal Lc, decimal Gc, decimal? Rc)>();
                     foreach (var (workIndex, credit, pieces) in entries.OrderBy(e => e.WorkIndex))
                     {
-                        decimal coveredValue = pieces.Sum(p => p.Value);
-                        if (credit.AmountTc != -coveredValue || credit.AmountLc != -coveredValue) throw new CoverRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
-                        clearingItems.Add((journalDocument.DocumentId, credit.LineNo, credit.CurrencyLc, credit.AmountTc, credit.AmountLc, credit.AmountGc, credit.AmountRc));
+                        decimal coveredValue = pieces.Sum(p => p.Value), coveredTcSum = pieces.Sum(p => p.Tc);
+                        if (credit.AmountTc != -coveredTcSum || credit.AmountLc != -coveredValue) throw new CoverRejection(new CommandError("SYSTEM.CONFLICT", "P7", "", null, true));
+                        clearingItems.Add((journalDocument.DocumentId, credit.LineNo, journalDocument.TransactionCurrency, credit.AmountTc, credit.AmountLc, credit.AmountGc, credit.AmountRc));
                         decimal gcLeft = -credit.AmountGc; decimal? rcLeft = credit.AmountRc is null ? null : -credit.AmountRc;
                         for (int k = 0; k < pieces.Count; k++)
                         {
@@ -433,9 +444,9 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                             gcLeft -= gc;
                             decimal? rc = rcLeft is null ? null : lastPiece ? rcLeft : Math.Round(-credit.AmountRc!.Value * p.Value / coveredValue, 4, MidpointRounding.AwayFromZero);
                             rcLeft = rcLeft is null ? null : rcLeft - rc;
-                            clearingItems.Add((p.InvoiceJournal, p.JournalLineNo, credit.CurrencyLc, p.Value, p.Value, gc, rc));
+                            clearingItems.Add((p.InvoiceJournal, p.JournalLineNo, journalDocument.TransactionCurrency, p.Tc, p.Value, gc, rc));
                             var cur = adds.GetValueOrDefault((p.InvoiceJournal, p.JournalLineNo));
-                            adds[(p.InvoiceJournal, p.JournalLineNo)] = (cur.Tc + p.Value, cur.Lc + p.Value, cur.Gc + gc, rc is null && cur.Rc is null ? null : (cur.Rc ?? 0m) + (rc ?? 0m));
+                            adds[(p.InvoiceJournal, p.JournalLineNo)] = (cur.Tc + p.Tc, cur.Lc + p.Value, cur.Gc + gc, rc is null && cur.Rc is null ? null : (cur.Rc ?? 0m) + (rc ?? 0m));
                             pendingCoverage.Add(new CoverageRow(p.InvoiceId, p.InvoiceLineNo, workIndex, p.Qty, p.Value, clearingId));
                         }
                     }
@@ -477,7 +488,7 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                 }
             }
             var options = new StockPostOptions(kind.Order.Kind == "SALES" ? "sales-deliveries:post" : "purchase-receipts:post", WriteLog: false, Commit: false, BuildNodeAsync, purchase ? values : null,
-                LineSources: sources.Count > 0 ? sources : null, AfterJournal: covers.Count > 0 ? CoverAsync : null);
+                LineSources: sources.Count > 0 ? sources : null, AfterJournal: covers.Count > 0 ? CoverAsync : null, LineValuesLc: valuesLc.Count > 0 ? valuesLc : null);
             var posted = await _stock.PostCoreAsync(tx, tenantId, ctx, stockRequest, fingerprint, ct, options);
             if (posted.Status != CommandStatus.Ok)
             {

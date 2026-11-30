@@ -62,6 +62,9 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         public int? ReceiptLineNo { get; } = receiptLineNo;
         public decimal BaseQuantity { get; } = baseQuantity;
         public decimal Net { get; set; } = net;
+        /// <summary>The local value of the net amount of a link that waits for its receipt (a foreign-currency invoice: at the rate of the invoice date); it is what stays open of the GR/IR debit and what the receipt later covers.</summary>
+        private decimal? netLc;
+        public decimal NetLc { get => netLc ?? Net; set => netLc = value; }
         public ReceiptLine? Receipt { get; } = receipt;
     }
 
@@ -333,13 +336,24 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         if (errors.Count > 0) return CommandResult<PurchaseInvoiceResult>.Rejected(errors);
         // 7.2, A2: an invoice is in the order currency and the rate of the invoice date applies through the pipeline. A stock line that waits for its receipt or a dropship line needs the stock valuation in a foreign
         // currency (10, 4.2: the receipt and the GR/IR item in the transaction currency, the realised difference at the clearing), which is not built.
-        if (currency != company.LocalCurrency && (work.Any(w => w.Stock && (w.MatchMode == "TWO_WAY" || w.Links.Any(k => k.Receipt is null || k.Dropship)))))
-            return Reject(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/currency", ("currency", currency), ("local_currency", company.LocalCurrency), ("reason", "a line that waits for its receipt or a dropship line in a foreign currency")));
+        if (currency != company.LocalCurrency && (work.Any(w => w.Stock && w.Links.Any(k => k.Dropship))))
+            return Reject(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/currency", ("currency", currency), ("local_currency", company.LocalCurrency), ("reason", "a dropship line in a foreign currency")));
 
         // the receipt value R of every link, from the GR/IR items as they stand now (read again under the locks, in the callbacks below), and the difference to the invoice value (7.2)
         var plan = new MatchPlan();
         var costRead = new Dictionary<Guid, (decimal Qty, decimal Value)>();
         int lcScale = await ScaleOfAsync(tx, currency, ct);
+        // a part that waits for its receipt in a foreign currency (11, 7.2): its local value at the rate of the invoice date; it stays open on the GR/IR debit and the receipt later covers it
+        if (currency != company.LocalCurrency && work.Any(w => w.Stock && w.Links.Any(k => k.Receipt is null)))
+        {
+            var waitingRateErrors = new List<CommandError>();
+            decimal waitingRate = (await JournalDocumentPoster.LookupRateAsync(tx, tenantId, currency, company.LocalCurrency, postingDate, await JournalDocumentPoster.ReadFallbackDaysAsync(tx, tenantId, ct),
+                await JournalDocumentPoster.ReadPivotAsync(tx, tenantId, ct), [], [], waitingRateErrors, "local", ct)).Value;
+            if (waitingRateErrors.Count > 0) return Reject(waitingRateErrors[0]);
+            int waitingScale = await ScaleOfAsync(tx, company.LocalCurrency, ct);
+            foreach (Work w in work.Where(x => x.Stock))
+                foreach (Link k in w.Links.Where(k => k.Receipt is null)) k.NetLc = PostingRules.Round(k.Net * waitingRate, waitingScale);
+        }
         if (work.Any(w => w.Matched))
         {
             var located = await LocateItemsAsync(tx, tenantId, companyId, work, ct);
@@ -460,7 +474,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                         ["receipt_id"] = k.Direct || k.Dropship ? null : k.ReceiptId, ["receipt_line_no"] = k.Direct || k.Dropship ? null : k.ReceiptLineNo, ["dropship_confirmation_id"] = k.Dropship ? k.ReceiptId : null, ["stock_document_id"] = k.Direct ? k.ReceiptId : null, ["stock_document_line_no"] = k.Direct ? k.ReceiptLineNo : null, ["base_quantity"] = k.BaseQuantity,
                         ["unit_price"] = w.Input.UnitPrice, ["net_amount"] = k.Net, ["tax_amount"] = w.Links[0] == k ? w.Input.TaxAmount!.Value : 0m, ["order_unit_price"] = w.Direct ? null : w.Line.UnitPrice, ["match_mode_used"] = w.MatchMode,
                         ["tolerance_used"] = w.MatchMode == "TWO_WAY" ? w.Line.OverTolerancePct : null, ["price_difference_lc"] = k.DiffLc, ["on_hand_part_lc"] = k.OnHandLc, ["consumed_part_lc"] = k.Dropship ? 0m : k.ConsumedLc,
-                        ["dropship_part_lc"] = k.Dropship ? k.DiffLc : 0m, ["unreceived_gr_ir_lc"] = w.Stock && k.Receipt is null ? k.Net : 0m, ["gr_ir_clearing_id"] = k.ReceiptId is null ? null : clearingIds[w.Account], ["tax_code_id"] = code,
+                        ["dropship_part_lc"] = k.Dropship ? k.DiffLc : 0m, ["unreceived_gr_ir_lc"] = w.Stock && k.Receipt is null ? k.NetLc : 0m, ["gr_ir_clearing_id"] = k.ReceiptId is null ? null : clearingIds[w.Account], ["tax_code_id"] = code,
                         ["tax_code_version_id"] = tax?.VersionId, ["tax_date"] = tax?.TaxDate, ["journal_line_no"] = lineNos[w.Index].Main, ["line_ref"] = w.Input.LineRef
                     });
             }
@@ -674,7 +688,15 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 // the group and reporting amounts of the main item are what is left of the shares after the adjustment line, so the clearing nets to zero in them
                 if (fx)
                 {
-                    invoiceItems.Add((main.LineNo, invoice.TransactionCurrency, main.AmountTc, main.AmountLc, main.AmountGc, main.AmountRc, false));
+                    if (waiting != 0m)
+                    {
+                        // a mixed line: the received part clears its share of the item, the waiting part stays open at its own local value (what the receipt later covers)
+                        decimal waitingLc = w.Links.Where(k => k.Receipt is null).Sum(k => k.NetLc);
+                        decimal gcWaiting = Math.Round(main.AmountGc * waiting / main.AmountTc, 4, MidpointRounding.AwayFromZero);
+                        decimal? rcWaiting = main.AmountRc is null ? null : Math.Round(main.AmountRc.Value * waiting / main.AmountTc, 4, MidpointRounding.AwayFromZero);
+                        invoiceItems.Add((main.LineNo, invoice.TransactionCurrency, main.AmountTc - waiting, main.AmountLc - waitingLc, main.AmountGc - gcWaiting, main.AmountRc is null ? null : main.AmountRc - rcWaiting, true));
+                    }
+                    else invoiceItems.Add((main.LineNo, invoice.TransactionCurrency, main.AmountTc, main.AmountLc, main.AmountGc, main.AmountRc, false));
                     if (adjust is not null) invoiceItems.Add((adjust.LineNo, invoice.TransactionCurrency, adjust.AmountTc, adjust.AmountLc, adjust.AmountGc, adjust.AmountRc, false));
                     continue;
                 }

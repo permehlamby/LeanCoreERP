@@ -805,13 +805,21 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2ca Invoice before receipt in a foreign currency (F-IMPL-121, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bt, 11, 7.1 and 7.2. No migration.
+
+1. **Built.** A TWO_WAY line, or the waiting part of a mixed line, in a foreign currency: the GR/IR debit is in the invoice currency at the rate of the invoice date, `unreceived_gr_ir_lc` is its local value, and the transaction value is the `net_amount` of the row. A mixed line clears its received part with the share of the item in all currencies (the exchange difference is posted as for a matched invoice) and leaves the waiting part open at its own local value. A receipt that covers the waiting part values the covered units at the invoice value in both currencies: the transaction value pro rata by quantity (the pieces add up to the net amount), the local value as before; the clearing nets to zero in every currency.
+2. **Choices.** The local value of a covered line is given to the stock engine (`LineValuesLc`) and is not the rate of the receipt date. The group and reporting amounts of the covered credit are derived from its local value at the receipt date; the rates must agree with the items, else the cleared amount exceeds the line (a DB check).
+3. **Not built.** Dropship lines in a foreign currency.
+
 ### 13.2bz GR/IR write-off of items in a foreign currency (F-IMPL-120, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bs, 13.2bu and 11, 7.5. No migration.
 
 1. **Built.** `gr-ir:write-off` of GR/IR items in a foreign currency: the document is in that currency, its GR/IR lines and its counter lines carry the local, group and reporting amounts of the items they clear (an embedded posting names them, `PostEmbedding.LocalAmounts` and `GroupAmounts`), so the items net to zero in every currency and no exchange difference arises. The reversal mirrors the document.
 2. **Choices.** One currency per write-off; a mix of currencies is `LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT`. The lines of the public request cannot name amounts in other currencies than the transaction currency.
-3. **Not built.** An invoice before receipt (two-way) and dropship lines in a foreign currency.
+3. **Not built.** Dropship lines in a foreign currency. The invoice before receipt is built in 13.2ca.
 
 ### 13.2by Reversal of documents whose clearing has a difference document (F-IMPL-119, 2026-11-30)
 

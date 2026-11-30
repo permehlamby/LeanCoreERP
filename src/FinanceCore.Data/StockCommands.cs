@@ -25,7 +25,8 @@ internal sealed record ReturnRef(Guid DocumentId, int LineNo, decimal Quantity, 
 internal sealed record StockPostOptions(
     string CommandName, bool WriteLog, bool Commit, Func<StockDerivation, Task<byte[]?>>? DetailDigest, IReadOnlyDictionary<int, decimal>? LineValues,
     string? ReturnDirection = null, IReadOnlyDictionary<int, ReturnRef>? ReturnRefs = null,
-    IReadOnlyDictionary<int, string>? LineSources = null, Func<TenantTransaction, PostedDocument, IReadOnlyDictionary<int, int>, Task>? AfterJournal = null);
+    IReadOnlyDictionary<int, string>? LineSources = null, Func<TenantTransaction, PostedDocument, IReadOnlyDictionary<int, int>, Task>? AfterJournal = null,
+    IReadOnlyDictionary<int, decimal>? LineValuesLc = null);
 
 /// <summary>
 /// stock-documents:post (10, 6.2): RECEIPT, ISSUE, TRANSFER, ADJUSTMENT (a delta or a count) and STATUS_CHANGE, valued by moving average (5.2) or FIFO (5.3) in the company currency, with lot

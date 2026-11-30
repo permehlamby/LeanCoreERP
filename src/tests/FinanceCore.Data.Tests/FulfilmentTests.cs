@@ -2190,6 +2190,89 @@ public class FulfilmentTests
     }
 
     [Fact]
+    public async Task AnInvoiceBeforeReceiptInAForeignCurrencyIsCoveredByTheReceiptsAtTheInvoiceValueInBothCurrencies()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        await t.ExecuteAsync("insert into core.company_order_setting_version (tenant_id, company_id, effective_from, allow_invoice_before_receipt, created_by) values (@t, @c, date '2026-01-01', true, 'test')");
+        // the rates of USD to EUR are those of USD to DKK times the rate of DKK to EUR (0.134), so the group amounts of the items agree
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-01', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-01', 0.938), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-10', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-10', 0.938), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-11', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-11', 0.938), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-20', 7.2), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-20', 0.9648)");
+        var created = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "po", "purchase.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "USD"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DK")),
+            [D(("item_id", s.Item), ("quantity", 100), ("unit_code", "C62"), ("unit_price", 10), ("warehouse_id", s.Warehouse), ("match_mode", "TWO_WAY"))]));
+        Assert.True(created.Status == CommandStatus.Ok, Describe(created));
+        var po = created.Value!;
+
+        // 60 of the 100 are invoiced at 11 USD before anything is received, at 7.2: Dr GR/IR 660 USD = 4752 DKK waits
+        var r = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 825, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 60, 11, 660, pur.Code, 165)]));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        var inv = r.Value!;
+        Assert.Equal((4752m, 0m, 4752m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Inventory),
+            await t.ScalarAsync<decimal>($"select unreceived_gr_ir_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{inv.PurchaseInvoiceId}'")));
+
+        // 40 are received at 7.0: they cover 40 of the 60 at the invoice value, 440 USD and 3168 DKK, whatever the rate of the receipt
+        var first = await ReceiveAsync(s, "r1", po, 40);
+        Assert.Equal((3168m, 3168m, 1584m, "PARTIAL"), (first.Lines[0].ValueLc ?? 0m, await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), await ItemStatusAsync(s, inv.JournalDocumentId)));
+        Assert.Equal((440m, "USD"), (
+            await t.ScalarAsync<decimal>($"select value_tc from core.stock_movement where tenant_id = @t and stock_document_id = '{first.StockDocumentId}' and line_no = 1"),
+            await t.ScalarAsync<string>($"select currency_tc from core.stock_movement where tenant_id = @t and stock_document_id = '{first.StockDocumentId}' and line_no = 1")));
+
+        // 60 more: 20 cover the rest of the invoice (220 USD, 1584 DKK), 40 are at the order price (400 USD at 7.0 = 2800 DKK)
+        var second = await ReceiveAsync(s, "r2", po, 60, "2026-03-11");
+        Assert.Equal((4384m, 7552m, -2800m, "CLEARED"), (second.Lines[0].ValueLc ?? 0m, await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), await ItemStatusAsync(s, inv.JournalDocumentId)));
+
+        // the receipt that covered is reversed: the coverage is given back and the invoice waits again for those 20
+        var undone = await s.Cmds.ReverseReceiptAsync(t.TenantId, Ctx(s, "rr1", "purchase.receive"), new(t.CompanyId, second.DocumentId, "CORRECTION"));
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((3168m, 1584m, "PARTIAL"), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), await ItemStatusAsync(s, inv.JournalDocumentId)));
+        foreach (string chain in new[] { "LEDGER", "CLEARING", "STOCK", "FULFILMENT" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
+    public async Task AMixedTwoWayLineInAForeignCurrencyMatchesWhatIsReceivedAndLeavesTheRestWaitingInGrIr()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        await t.ExecuteAsync("insert into core.company_order_setting_version (tenant_id, company_id, effective_from, allow_invoice_before_receipt, created_by) values (@t, @c, date '2026-01-01', true, 'test')");
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-01', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-01', 0.938), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-10', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-10', 0.938), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-11', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-11', 0.938), (@t, 'SPOT', 'USD', 'DKK', date '2026-03-20', 7.2), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-20', 0.9648)");
+        Guid clrSeries = Guid.NewGuid();
+        await t.ExecuteAsync("insert into core.number_series (tenant_id, company_id, series_id, series_code, prefix, include_fiscal_year, separator, number_length, is_legal) values (@t, @c, @s, 'GL-CLR', 'CL', true, '-', 6, true); " +
+            "insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) values (@t, @c, 'CLEARING', @s, date '2026-01-01', 'test'); " +
+            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s, 2026, 0)", ("c", t.CompanyId), ("s", clrSeries));
+        var created = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "po", "purchase.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "USD"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DK")),
+            [D(("item_id", s.Item), ("quantity", 100), ("unit_code", "C62"), ("unit_price", 10), ("warehouse_id", s.Warehouse), ("match_mode", "TWO_WAY"))]));
+        Assert.True(created.Status == CommandStatus.Ok, Describe(created));
+        var po = created.Value!;
+        var received = await ReceiveAsync(s, "r1", po, 40);   // 400 USD at 7.0 = 2800 DKK
+        Assert.Equal((2800m, -2800m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+
+        // 60 are invoiced at 10 USD (600) on 20 March at 7.2: 40 match the receipt (400 USD = 2880 DKK against 2800: the exchange difference), 20 wait (200 USD = 1440 DKK)
+        var r = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 750, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 60, 10, 600, pur.Code, 150)]));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        var inv = r.Value!;
+        Assert.Equal((2800m, 1440m, "PARTIAL", 1440m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), await ItemStatusAsync(s, inv.JournalDocumentId),
+            await t.ScalarAsync<decimal>($"select unreceived_gr_ir_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{inv.PurchaseInvoiceId}' and unreceived_gr_ir_lc > 0")));
+
+        // the 20 that waited are received at 7.0 and cover the rest at the invoice value, 200 USD and 1440 DKK
+        var rest = await ReceiveAsync(s, "r2", po, 20, "2026-03-11");
+        Assert.Equal((1440m, 4240m, 0m, "CLEARED"), (rest.Lines[0].ValueLc ?? 0m, await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), await ItemStatusAsync(s, inv.JournalDocumentId)));
+        foreach (string chain in new[] { "LEDGER", "CLEARING", "STOCK", "FULFILMENT" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
     public async Task AMixedTwoWayLineMatchesWhatIsReceivedAndLeavesTheRestWaitingInGrIr()
     {
         var s = await SetupAsync();

@@ -331,7 +331,7 @@ public sealed partial class StockCommands
                     {
                         // a priced line in the foreign currency (an order line value of 11, 7.1 or quantity x price): the value in the transaction currency, then the local value at the rate of the posting date
                         valueTc = options?.LineValues is { } fv && fv.TryGetValue(i, out decimal fx) ? fx : StockValuation.ReceiptValue(l.Quantity, l.UnitPrice!.Value, ForeignScale);
-                        value = Math.Round(valueTc.Value * ForeignRate, lcScale, MidpointRounding.AwayFromZero);
+                        value = options?.LineValuesLc is { } lv && lv.TryGetValue(i, out decimal coveredLc) ? coveredLc : Math.Round(valueTc.Value * ForeignRate, lcScale, MidpointRounding.AwayFromZero);   // a line covered by an invoice has the local value of the invoice
                     }
                     else if (options?.LineValues is { } lineValues && lineValues.TryGetValue(i, out decimal orderValue)) { value = orderValue; valueTc = value; }
                     else { value = l.UnitPrice is { } price ? StockValuation.ReceiptValue(l.Quantity, price, lcScale) : 0m; valueTc = l.UnitPrice is null ? null : value; }
