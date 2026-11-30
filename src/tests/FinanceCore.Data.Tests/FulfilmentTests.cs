@@ -1485,6 +1485,15 @@ public class FulfilmentTests
         Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.clearing where tenant_id = @t and document_id is not null and clearing_method = 'AUTO_MATCH'"));
         Assert.Equal(["LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new PurchaseInvoiceCommands(t.App).ReverseAsync(t.TenantId, Ctx(s, "ri1", "purchase.invoice"),
             new(t.CompanyId, invoiced.Value!.PurchaseInvoiceId, "CORRECTION"))));
+
+        // a credit note of 40 USD at 7.3: stock goes out at the book value of the receipt (40 x 7.0 = 280), the 12 DKK to 40 x 7.3 = 292 is the exchange difference, not a stock value
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-25', 7.3), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-25', 0.9)");
+        var credit = await PostCredit(s, "cr1", "CN-1", invoiced.Value!.PurchaseInvoiceId, 50, new PurchaseCreditLineInput("C1", 1, 40, 10));
+        Assert.True(credit.Status == CommandStatus.Ok, Describe(credit));
+        Assert.Equal((420m, 0m, 280m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), await t.ScalarAsync<decimal>($"select -value_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{credit.Value!.StockDocumentId}'")));
+        Assert.Equal((-12m, "FX_REALISED"), (
+            await t.ScalarAsync<decimal>($"select amount_lc from core.journal_line where tenant_id = @t and document_id = '{credit.Value!.JournalDocumentId}' and line_type = 'FX_REALISED'"),
+            await t.ScalarAsync<string>($"select line_type from core.journal_line where tenant_id = @t and document_id = '{credit.Value!.JournalDocumentId}' and line_type = 'FX_REALISED'")));
         foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT", "CLEARING" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));

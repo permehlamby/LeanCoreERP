@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bu Stock out at book value, credit note for stock in a foreign currency (F-IMPL-115, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bt, 02, 5.2 and 11, 7.3. No migration.
+
+1. **Built.** A posting embedded in a command (not the public request) may name the local amount of a base line (`PostEmbedding.LocalAmounts`): the group and reporting amounts stay derived from the transaction amount at the rate of the posting date, and the difference between the local amount and the derived one is posted as an FX_REALISED line (TC 0, rate 1, group and reporting 0) on the account of the role of that name. A purchase credit note for stock in a foreign currency, an amount credit of a THREE_WAY line, takes stock and cost of goods sold out at the book value of the receipt (the local value over the transaction value of its movement), the pair of GR/IR lines nets to zero, and the rest of the credit is the exchange difference.
+2. **Choices.** The group and reporting amounts of the stock are taken out at the rate of the credit, so the stock account in those currencies drifts by the rate difference. The reversal of such a credit note, a return credit and a dropship line in a foreign currency stay `LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT`.
+3. **Not built.** Landed cost in a foreign currency, the reversal of a credit note with stock, group and reporting book values of stock.
+
 ### 13.2bt Supplier invoice for stock in a foreign currency (F-IMPL-114, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bs, 03, 3.1 and 11, 7.2. No migration.

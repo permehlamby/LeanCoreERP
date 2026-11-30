@@ -147,7 +147,8 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
     /// </summary>
     internal sealed record PostEmbedding(
         string CommandName, string Origin, string? BalancingLineRef, Func<EmbeddedFacts, byte[]?>? DetailDigest, bool WriteLog, bool Commit, Func<TenantTransaction, PostedDocument, EmbeddedFacts, Task>? After, Guid? DocumentId = null, Func<EmbeddedFacts, Task<byte[]?>>? DetailDigestAsync = null,
-        Guid? IcTransactionId = null, Guid? IcCounterpartCompanyId = null);
+        Guid? IcTransactionId = null, Guid? IcCounterpartCompanyId = null,
+        IReadOnlyDictionary<string, decimal>? LocalAmounts = null);
 
     /// <summary>The marker of an intercompany line (23, 6, ADR-226): the counterpart company on the BASE lines (the generated IC account line is one), never on tax, rounding or derived lines.</summary>
     private static Guid? IcMarker(PostEmbedding? embedding, PostedLine line) => line.LineType == "BASE" ? embedding?.IcCounterpartCompanyId : null;
@@ -282,8 +283,12 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
         if (rateErrors.Count > 0) return CommandResult<PostedDocument>.Rejected(rateErrors);
 
         var derived = new List<(RequestLine Line, decimal Lc, decimal Gc, decimal? Rc)>();
+        // a line with its own local amount: the difference to the amount at the rate of the date is the exchange difference of the document
+        decimal overrideDeltaLc = 0m;
+        decimal Track(decimal fixedLc, decimal rounded) { overrideDeltaLc += fixedLc - rounded; return fixedLc; }
         foreach (RequestLine l in req.Lines)
             derived.Add((l,
+                embedding?.LocalAmounts is { } fixedAmounts && l.LineRef is not null && fixedAmounts.TryGetValue(l.LineRef, out decimal fixedLc) ? Track(fixedLc, PostingRules.Round(l.AmountTc * rateLc.Value, scales[company.LocalCurrency])) :
                 PostingRules.Round(l.AmountTc * rateLc.Value, scales[company.LocalCurrency]),
                 PostingRules.Round(l.AmountTc * rateGc.Value, scales[groupCurrency!]),
                 rateRc is null ? null : PostingRules.Round(l.AmountTc * rateRc.Value, scales[company.ReportingCurrency!])));
@@ -301,7 +306,7 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
 
         // P5/P6: the derived currencies balance with one ROUNDING line (design principle 4 of 00) on the account of the role
         // ROUNDING for the transaction currency, else the default row. Its amounts are the differences, TC is 0 (finding F-IMPL-16).
-        decimal diffLc = -(derived.Sum(d => d.Lc) + extras.Sum(e => e.Lc)), diffGc = -(derived.Sum(d => d.Gc) + extras.Sum(e => e.Gc));
+        decimal diffLc = -(derived.Sum(d => d.Lc) + extras.Sum(e => e.Lc)) + overrideDeltaLc, diffGc = -(derived.Sum(d => d.Gc) + extras.Sum(e => e.Gc));
         decimal? diffRc = rateRc is null ? null : -(derived.Sum(d => d.Rc!.Value) + extras.Sum(e => e.Rc!.Value));
         Guid? roundingAccount = null;
         if (diffLc != 0m || diffGc != 0m || diffRc is not null and not 0m)
@@ -315,6 +320,19 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
                 AccountRow? a = (await ReadAccountRowsAsync(tx, tenantId, req.CompanyId, [roundingAccount.Value], ct)).GetValueOrDefault(roundingAccount.Value);
                 if (a is null || !a.Active || a.PostingBlocked || a.ValidFrom > req.PostingDate || (a.ValidTo is { } to && to < req.PostingDate))
                     errors.Add(Error("ACCOUNT.ROLE_ACCOUNT_NOT_USABLE", "P6", "lines", ("role_code", "ROUNDING"), ("account_id", roundingAccount)));
+            }
+        }
+        Guid? fxDifferenceAccount = null;
+        if (overrideDeltaLc != 0m)
+        {
+            fxDifferenceAccount = await AccountRoleResolver.ResolveAsync(tx, tenantId, req.CompanyId, "FX_REALISED", null, null, null, ct);
+            if (fxDifferenceAccount is null)
+                errors.Add(Error("CONFIG.ROLE_NOT_ASSIGNED", "P6", "lines", ("role_code", "FX_REALISED")));
+            else
+            {
+                AccountRow? a = (await ReadAccountRowsAsync(tx, tenantId, req.CompanyId, [fxDifferenceAccount.Value], ct)).GetValueOrDefault(fxDifferenceAccount.Value);
+                if (a is null || !a.Active || a.PostingBlocked || a.ValidFrom > req.PostingDate || (a.ValidTo is { } to && to < req.PostingDate))
+                    errors.Add(Error("ACCOUNT.ROLE_ACCOUNT_NOT_USABLE", "P6", "lines", ("role_code", "FX_REALISED"), ("account_id", fxDifferenceAccount)));
             }
         }
         if (errors.Count > 0) return CommandResult<PostedDocument>.Rejected(errors);
@@ -424,6 +442,13 @@ public sealed class JournalDocumentPoster(NpgsqlDataSource source)
                 0m, diffLc, company.LocalCurrency, 1m,
                 diffGc, groupCurrency!, 1m,
                 diffRc, company.ReportingCurrency, rateRc is null ? null : 1m,
+                "DERIVED", req.PostingDate));
+        if (fxDifferenceAccount is not null)
+            // the local difference of the lines that carry their own local amount: no group or reporting amount, those are derived from the transaction amount
+            lines.Add(new PostedLine(lines.Count + 1, null, fxDifferenceAccount.Value, "FX_REALISED",
+                0m, -overrideDeltaLc, company.LocalCurrency, 1m,
+                0m, groupCurrency!, 1m,
+                rateRc is null ? null : 0m, company.ReportingCurrency, rateRc is null ? null : 1m,
                 "DERIVED", req.PostingDate));
 
         // the tax rows of the tax lines: the base amounts in the other currencies are the sums of the derived amounts of the base lines

@@ -165,12 +165,12 @@ public sealed partial class PurchaseInvoiceCommands
             await using var cmd = tx.Command(
                 "insert into core.stock_movement (tenant_id, company_id, stock_document_id, line_no, chain_seq, movement_type, cost_source, posting_date, item_id, warehouse_id, location_id, stock_status, " +
                 "quantity, unit_code, base_quantity, value_lc, unit_cost_lc, value_tc, currency_tc, cost_qty_after, cost_value_after_lc, stock_qty_after, lot_expired, source_line_ref, reversal_of_line_no) " +
-                "values (@t, @c, @d, @n, @cs, 'COST_ADJUST', 'INVOICE', @pd, @i, @w, @l, 'AVAILABLE', 0, @u, 0, @v, null, @v, @ct, @cq, @cv, @sq, false, @ref, @rl)");
+                "values (@t, @c, @d, @n, @cs, 'COST_ADJUST', 'INVOICE', @pd, @i, @w, @l, 'AVAILABLE', 0, @u, 0, @v, null, @vt, @ct, @cq, @cv, @sq, false, @ref, @rl)");
             cmd.Parameters.Add(new NpgsqlParameter("rl", NpgsqlDbType.Integer) { Value = m["reversal_of_line_no"] ?? DBNull.Value });
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", d.StockId); cmd.Parameters.AddWithValue("n", m["line_no"]!);
             cmd.Parameters.AddWithValue("cs", d.ChainSeq); cmd.Parameters.AddWithValue("pd", postingDate); cmd.Parameters.AddWithValue("i", m["item_id"]!); cmd.Parameters.AddWithValue("w", m["warehouse_id"]!);
             cmd.Parameters.Add(new NpgsqlParameter("l", NpgsqlDbType.Uuid) { Value = m["location_id"] ?? DBNull.Value });
-            cmd.Parameters.AddWithValue("u", m["unit_code"]!); cmd.Parameters.AddWithValue("v", m["value_lc"]!); cmd.Parameters.AddWithValue("ct", currency); cmd.Parameters.AddWithValue("cq", m["cost_qty_after"]!);
+            cmd.Parameters.AddWithValue("u", m["unit_code"]!); cmd.Parameters.AddWithValue("v", m["value_lc"]!); cmd.Parameters.AddWithValue("vt", m["value_tc"]!); cmd.Parameters.AddWithValue("ct", currency); cmd.Parameters.AddWithValue("cq", m["cost_qty_after"]!);
             cmd.Parameters.AddWithValue("cv", m["cost_value_after_lc"]!); cmd.Parameters.AddWithValue("sq", m["stock_qty_after"]!); cmd.Parameters.AddWithValue("ref", m["source_line_ref"]!);
             await cmd.ExecuteNonQueryAsync(ct);
         }

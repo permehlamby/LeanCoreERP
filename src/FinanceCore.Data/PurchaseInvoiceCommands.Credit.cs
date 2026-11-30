@@ -37,6 +37,8 @@ public sealed partial class PurchaseInvoiceCommands
         public Guid Account { get; } = account;
         public decimal OnHand { get; set; }
         public decimal Consumed { get; set; }
+        public decimal OnHandLc { get; set; }
+        public decimal ConsumedLc { get; set; }
         public Guid? Warehouse { get; set; }
         public Guid? Location { get; set; }
         public int Main { get; set; }
@@ -192,6 +194,7 @@ public sealed partial class PurchaseInvoiceCommands
         var apAccount = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, "AP_CONTROL", null, null, supplier, null, postingDate, ct);
         if (apAccount is null) return Fail(Error("ORDER.ACCOUNT_DETERMINATION_MISSING", "P5", "/lines", ("role_code", "AP_CONTROL"), ("partner_id", supplier)));
         int lcScale = await ScaleOfAsync(tx, currency, ct);
+        int localScale = await ScaleOfAsync(tx, company.LocalCurrency, ct);
 
         // the lines: each credits a row of the invoice within its net amount less what is credited
         var work = new List<CreditWork>();
@@ -254,14 +257,24 @@ public sealed partial class PurchaseInvoiceCommands
                     (w.Warehouse, w.Location) = place.Value;
                 }
             }
+            w.OnHandLc = w.OnHand; w.ConsumedLc = w.Consumed;
+            if (currency != company.LocalCurrency && stock)
+            {
+                // a stock line in a foreign currency (10, 4.2): stock and cost of goods sold are taken out at the book value of the receipt, the rate it was valued at, whatever the rate of the credit.
+                // The rest of the credit, at the rate of its date, is the exchange difference of the document (02, 5.2)
+                if (isReturn || row.DropshipId is not null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "a return credit or a dropship line in a foreign currency"))); continue; }
+                decimal? bookRate = await ReceiptBookRateAsync(tx, tenantId, companyId, direct, row, currency, ct);
+                if (bookRate is null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "the receipt of the line is not valued in the currency of the credit"))); continue; }
+                w.OnHandLc = PostingRules.Round(w.OnHand * bookRate.Value, localScale);
+                w.ConsumedLc = PostingRules.Round(w.Consumed * bookRate.Value, localScale);
+            }
             work.Add(w);
         }
         if (errors.Count > 0) return CommandResult<PurchaseCreditNoteResult>.Rejected(errors);
-        if (currency != company.LocalCurrency && work.Any(w => w.Stock))
-            return Fail(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/purchase_invoice_id", ("currency", currency), ("local_currency", company.LocalCurrency), ("reason", "a stock line in a foreign currency")));
 
         // the finance document: credit lines (negative) with the tax facts, the difference lines of a stock line, and the payable that the pipeline balances
         var lines = new List<RequestLine>();
+        var localAmounts = new Dictionary<string, decimal>();   // the local amounts of the lines that take stock out at book value (F-IMPL-115)
         var restricted = new HashSet<int>();   // the journal lines (0-based) of stock lines: no partial deduction (11, 7.3)
         foreach (CreditWork w in work)
         {
@@ -281,12 +294,14 @@ public sealed partial class PurchaseInvoiceCommands
                 var inventory = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, "INVENTORY", w.Line.ItemGroup, w.Line.Warehouse, null, w.Line.ItemId, postingDate, ct);
                 if (inventory is null) return Fail(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", $"/lines/{w.Index}", ("role_code", "INVENTORY"), ("item_id", w.Line.ItemId)));
                 lines.Add(new RequestLine(l.LineRef + "#IV", inventory.AccountId, -w.OnHand));
+                if (currency != company.LocalCurrency) localAmounts[l.LineRef + "#IV"] = -w.OnHandLc;
             }
             if (w.Consumed != 0m)
             {
                 var cogs = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, "COGS", w.Line.ItemGroup, w.Line.Warehouse, null, w.Line.ItemId, postingDate, ct);
                 if (cogs is null) return Fail(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", $"/lines/{w.Index}", ("role_code", "COGS"), ("item_id", w.Line.ItemId)));
                 lines.Add(new RequestLine(l.LineRef + "#CG", cogs.AccountId, -w.Consumed));
+                if (currency != company.LocalCurrency) localAmounts[l.LineRef + "#CG"] = -w.ConsumedLc;
             }
         }
         const string ApRef = "AP";
@@ -315,7 +330,7 @@ public sealed partial class PurchaseInvoiceCommands
                     ["line_no"] = linkRows.Count + 1, ["line_kind"] = "MATCHED", ["purchase_order_id"] = w.Row.OrderId == Guid.Empty ? null : w.Row.OrderId, ["purchase_order_line_no"] = w.Row.OrderId == Guid.Empty ? null : w.Row.OrderLineNo, ["receipt_id"] = null, ["receipt_line_no"] = null,
                     ["stock_document_id"] = null, ["stock_document_line_no"] = null, ["base_quantity"] = -w.Quantity, ["unit_price"] = w.Row.UnitPrice, ["net_amount"] = -w.Input.CreditAmountNet,
                     ["tax_amount"] = -w.Input.TaxAmount!.Value, ["order_unit_price"] = w.Row.OrderUnitPrice, ["match_mode_used"] = w.Row.MatchMode, ["tolerance_used"] = w.Row.Tolerance,
-                    ["price_difference_lc"] = w.Stock ? -w.AdjustAmount : 0m, ["on_hand_part_lc"] = -w.OnHand, ["consumed_part_lc"] = w.Row.DropshipId is not null ? 0m : -w.Consumed, ["dropship_part_lc"] = w.Row.DropshipId is not null ? -w.Consumed : 0m, ["unreceived_gr_ir_lc"] = 0m,
+                    ["price_difference_lc"] = w.Stock ? -(w.OnHandLc + w.ConsumedLc) : 0m, ["on_hand_part_lc"] = -w.OnHandLc, ["consumed_part_lc"] = w.Row.DropshipId is not null ? 0m : -w.ConsumedLc, ["dropship_part_lc"] = w.Row.DropshipId is not null ? -w.ConsumedLc : 0m, ["unreceived_gr_ir_lc"] = 0m,
                     ["gr_ir_clearing_id"] = w.Stock ? clearingIds[w.Account] : null, ["tax_code_id"] = code, ["tax_code_version_id"] = tax?.VersionId, ["tax_date"] = tax?.TaxDate, ["journal_line_no"] = w.Main,
                     ["credits_invoice_line_no"] = w.Input.InvoiceLineNo, ["credits_purchase_invoice_id"] = w.InvoiceId, ["dropship_confirmation_id"] = w.Row.DropshipId, ["return_id"] = w.Input.ReturnId, ["return_line_no"] = w.Input.ReturnLineNo, ["line_ref"] = w.Input.LineRef
                 });
@@ -329,7 +344,7 @@ public sealed partial class PurchaseInvoiceCommands
             RejectPartialDeduction(facts, restricted);
             byte[] link = DigestOf(facts);
             if (stockId is null) return link;
-            var adjustments = work.Where(w => w.OnHand != 0m).Select(w => new AdjItem(w.Line.ItemId, w.Warehouse!.Value, w.Location, -w.OnHand, w.Input.LineRef)).ToList();
+            var adjustments = work.Where(w => w.OnHand != 0m).Select(w => new AdjItem(w.Line.ItemId, w.Warehouse!.Value, w.Location, -w.OnHandLc, w.Input.LineRef, -w.OnHand)).ToList();
             stockDraft = await PrepareStockAsync(tx, tenantId, companyId, ctx, stockId.Value, journalId, req.CreditDate, postingDate, currency, adjustments, costRead, link, ct, CreditCommandName);
             return CombinedDigest(link, stockDraft.RowHash);
         }
@@ -365,7 +380,7 @@ public sealed partial class PurchaseInvoiceCommands
                 JsonSerializer.Serialize(new Dictionary<string, object?> { ["document_number"] = posted.DocumentNumber, ["supplier_partner_id"] = supplier, ["lines"] = linkRows.Count, ["journal_document_id"] = posted.DocumentId, ["credit_kind"] = req.CreditKind }), ct);
         }
 
-        var embedding = new JournalDocumentPoster.PostEmbedding(CreditCommandName, "ORDER", ApRef, null, WriteLog: false, Commit: false, AfterAsync, journalId, DetailAsync);
+        var embedding = new JournalDocumentPoster.PostEmbedding(CreditCommandName, "ORDER", ApRef, null, WriteLog: false, Commit: false, AfterAsync, journalId, DetailAsync, LocalAmounts: localAmounts);
         var postedResult = await _poster.PostCoreAsync(tx, tenantId, ctx, journal, fingerprint, embedding, ct);
         if (postedResult.Status != CommandStatus.Ok) return CommandResult<PurchaseCreditNoteResult>.Rejected(MapPartialDeduction(postedResult.Errors, restricted));
         PostedDocument doc = postedResult.Value!;
@@ -389,8 +404,8 @@ public sealed partial class PurchaseInvoiceCommands
         {
             PostedLine main = credit.Lines.Single(x => x.LineNo == w.Main);
             PostedLine? adjust = w.Adjust is { } an ? credit.Lines.Single(x => x.LineNo == an) : null;
-            items.Add((credit.DocumentId, main.LineNo, main.CurrencyLc, main.AmountTc, main.AmountLc, main.AmountGc, main.AmountRc));
-            if (adjust is not null) items.Add((credit.DocumentId, adjust.LineNo, adjust.CurrencyLc, adjust.AmountTc, adjust.AmountLc, adjust.AmountGc, adjust.AmountRc));
+            items.Add((credit.DocumentId, main.LineNo, credit.TransactionCurrency, main.AmountTc, main.AmountLc, main.AmountGc, main.AmountRc));
+            if (adjust is not null) items.Add((credit.DocumentId, adjust.LineNo, credit.TransactionCurrency, adjust.AmountTc, adjust.AmountLc, adjust.AmountGc, adjust.AmountRc));
             if (!w.IsReturn) continue;
             // the debit item of the return line, locked and read again: it must still hold the share
             Residual? now = await ReadResidualAsync(tx, tenantId, companyId, w.ReturnJournal, w.ReturnItemLine, null, null, null, true, ct);
@@ -514,6 +529,23 @@ public sealed partial class PurchaseInvoiceCommands
         if (!costRead.ContainsKey(w.Line.ItemId)) costRead[w.Line.ItemId] = await CostBalanceAsync(tx, tenantId, companyId, w.Line.ItemId, ct);
         w.Warehouse = warehouse; w.Location = location;
         return null;
+    }
+
+    /// <summary>The rate a receipt line was valued at: the local value of its movement over its value in the transaction currency. Null when the movement has no value in that currency.</summary>
+    private static async Task<decimal?> ReceiptBookRateAsync(TenantTransaction tx, Guid tenantId, Guid companyId, ReceiptLine? direct, InvoiceRow row, string currency, CancellationToken ct)
+    {
+        await using var cmd = direct is not null
+            ? tx.Command("select value_lc, value_tc, currency_tc from core.stock_movement where tenant_id = @t and company_id = @c and stock_document_id = @s and line_no = @n")
+            : tx.Command(
+                "select m.value_lc, m.value_tc, m.currency_tc from core.purchase_receipt_line x join core.purchase_receipt h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.receipt_id = x.receipt_id " +
+                "join core.stock_movement m on m.tenant_id = h.tenant_id and m.company_id = h.company_id and m.stock_document_id = h.stock_document_id and m.line_no = x.stock_document_line_no " +
+                "where x.tenant_id = @t and x.company_id = @c and x.receipt_id = @r and x.line_no = @n");
+        cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId);
+        if (direct is not null) { cmd.Parameters.AddWithValue("s", direct.StockDocumentId!.Value); cmd.Parameters.AddWithValue("n", direct.StockDocumentLineNo ?? -1); }
+        else { cmd.Parameters.AddWithValue("r", row.ReceiptId!.Value); cmd.Parameters.AddWithValue("n", row.ReceiptLineNo!.Value); }
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.IsDBNull(1) || r.IsDBNull(2) || r.GetString(2).Trim() != currency || r.GetDecimal(1) == 0m) return null;
+        return r.GetDecimal(0) / r.GetDecimal(1);
     }
 
     /// <summary>Where the stock of a receipt line is: the warehouse and location of its movement.</summary>

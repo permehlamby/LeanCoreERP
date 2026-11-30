@@ -170,7 +170,7 @@ All L1. Signed (A1).
 |---|---|---|---|---|
 | BASE, TAX, TAX_NONDEDUCTIBLE, TAX_ROUNDING | TC non-zero | Rate of ADR-019 (1 if TC = LC) | Rate of ADR-019 | SPOT or CLOSING as posted |
 | ROUNDING (ADR-230, F-IMPL-16a) | Always `amount_tc` = 0. The line exists because TC balances and LC, GC or RC do not | 1 | 1 | DERIVED |
-| FX_REALISED, CLEARING_DIFF (03, 3.1) | Always `amount_tc` = 0 | 1 | 1 | DERIVED |
+| FX_REALISED, CLEARING_DIFF (03, 3.1) | Always `amount_tc` = 0. FX_REALISED also on a document that has base lines with their own local amount (F-IMPL-115): the line is the local difference, group and reporting amounts 0 | 1 | 1 | DERIVED |
 | FX_UNREALISED, REVAL_ADJUSTMENT (05, 3.3) | Always `amount_tc` = 0 | 1 | 1 | DERIVED |
 | CLOSING (YEAR_END document, 05, 5.2) | `amount_tc` = `amount_lc`, non-zero | 1 | Implied ratio `amount_x / amount_lc` | DERIVED |
 | CLOSING, OPENING, HISTORY_PL (migration, 13) | `amount_tc` = 0 or `amount_lc` = 0 (D9, 17, section 5) | 1 | Let A be the **first non-zero amount in the order LC, GC, RC**. `rate_x` = `amount_x` / A for each other currency, and 1 for the currency of A itself. A currency whose own amount is 0 gets rate 1 | DERIVED |
