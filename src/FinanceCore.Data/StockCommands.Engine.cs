@@ -15,12 +15,17 @@ public sealed partial class StockCommands
     /// </summary>
     internal sealed class Derivation(TenantTransaction tx, Guid tenantId, Guid companyId, DateOnly date, int lcScale, string costScope, Guid stockId)
     {
+        /// <summary>The transaction currency of the document when it is not the local one (10, 4.2): a priced receipt line is valued in it and converted at the rate of the posting date.</summary>
+        public string? ForeignCurrency { get; set; }
+        public decimal ForeignRate { get; set; } = 1m;
+        public int ForeignScale { get; set; } = 2;
+
         internal sealed record ConsumptionPlan(Guid LayerDoc, int LayerLine, decimal Quantity, decimal Value);
 
         internal sealed record LayerPlan(long Seq, DateOnly Date, decimal Quantity, decimal Value);
 
         internal sealed record JournalPair(
-            string DebitRole, string CreditRole, decimal Value, Guid ItemGroup, Guid DebitWarehouse, Guid CreditWarehouse, Guid Item, int RequestIndex, int? CreditRequestIndex = null, bool SkipWhenSameAccount = false);
+            string DebitRole, string CreditRole, decimal Value, Guid ItemGroup, Guid DebitWarehouse, Guid CreditWarehouse, Guid Item, int RequestIndex, int? CreditRequestIndex = null, bool SkipWhenSameAccount = false, decimal? ValueTc = null);
 
         internal sealed class Planned
         {
@@ -272,7 +277,7 @@ public sealed partial class StockCommands
 
         private void PairFor(Planned p, Planned? variance, string debit, string credit, int? creditRequestIndex = null)
         {
-            if (p.ValueLc != 0m) Pairs.Add(new JournalPair(debit, credit, Math.Abs(p.ValueLc), p.Item.GroupId, p.WarehouseId, p.WarehouseId, p.Item.ItemId, p.RequestIndex, creditRequestIndex));
+            if (p.ValueLc != 0m) Pairs.Add(new JournalPair(debit, credit, Math.Abs(p.ValueLc), p.Item.GroupId, p.WarehouseId, p.WarehouseId, p.Item.ItemId, p.RequestIndex, creditRequestIndex, false, ForeignCurrency is not null ? p.ValueTc : null));
             if (variance is { ValueLc: not 0m })
                 Pairs.Add(variance.ValueLc > 0m
                     ? new JournalPair("INVENTORY", "NEG_STOCK_VARIANCE", variance.ValueLc, p.Item.GroupId, p.WarehouseId, p.WarehouseId, p.Item.ItemId, p.RequestIndex)
@@ -321,6 +326,12 @@ public sealed partial class StockCommands
                     {
                         rr = options!.ReturnRefs![i];
                         value = ReturnRules.ReturnValue(rr.Value, rr.Quantity, rr.ReturnedValue, rr.ReturnedQuantity, baseQty, lcScale);
+                    }
+                    else if (ForeignCurrency is not null && l.Currency == ForeignCurrency)
+                    {
+                        // a priced line in the foreign currency (an order line value of 11, 7.1 or quantity x price): the value in the transaction currency, then the local value at the rate of the posting date
+                        valueTc = options?.LineValues is { } fv && fv.TryGetValue(i, out decimal fx) ? fx : StockValuation.ReceiptValue(l.Quantity, l.UnitPrice!.Value, ForeignScale);
+                        value = Math.Round(valueTc.Value * ForeignRate, lcScale, MidpointRounding.AwayFromZero);
                     }
                     else if (options?.LineValues is { } lineValues && lineValues.TryGetValue(i, out decimal orderValue)) { value = orderValue; valueTc = value; }
                     else { value = l.UnitPrice is { } price ? StockValuation.ReceiptValue(l.Quantity, price, lcScale) : 0m; valueTc = l.UnitPrice is null ? null : value; }

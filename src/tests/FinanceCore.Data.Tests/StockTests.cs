@@ -193,7 +193,7 @@ public class StockTests
         Assert.Equal(["CONFIG.INVALID_REFERENCE"], Codes(await Post("p2", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), warehouse: Guid.NewGuid())))));
         Assert.Equal(["INVENTORY.UNIT_CONVERSION_MISSING"], Codes(await Post("p3", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), unit: "BX")))));
         Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await Post("p4", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), qty: 0)))));
-        Assert.Equal(["LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await Post("p5", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), currency: "EUR")))));
+        Assert.Equal(["RATE.RATE_NOT_FOUND"], Codes(await Post("p5", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), currency: "USD")))));   // a receipt in a foreign currency needs the rate of the date (F-IMPL-113)
         Assert.Equal(["INVENTORY.CURRENCY_MIXED"], Codes(await Post("p6", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), currency: "DKK"), With(Line(s, 1, 1, "L2"), currency: "EUR")))));
         Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await Post("p7", Doc(s, "ISSUE", "2026-03-10", null, Line(s, 1, 5)))));   // a price is not accepted on an issue
         Assert.Equal(["CONFIG.INVALID_REFERENCE"], Codes(await Post("p8", Doc(s, "RECEIPT", "2026-03-10", null, With(Line(s, 1, 1), item: await MasterAsync(t, "items", "svc", D(("item_no", "S-1"), ("name", "Service"), ("item_type", "SERVICE"), ("base_unit", "HUR"), ("quantity_scale", 0), ("item_group_id", s.Group))))))));

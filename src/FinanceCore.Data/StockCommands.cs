@@ -273,7 +273,7 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
             if (intoType == "QUARANTINE" && movedStatus == "AVAILABLE" && req.DocumentType is not ("RECEIPT" or "ISSUE"))
                 errors.Add(Error("INVENTORY.LOCATION_STATUS_MISMATCH", "P2", p + (req.DocumentType == "STATUS_CHANGE" ? "/to_status" : "/stock_status"), ("location_type", intoType)));
             string? currency = l.Currency;
-            if (currency is not null && currency != company.LocalCurrency) errors.Add(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P2", p + "/currency", ("currency", currency)));
+            if (currency is not null && currency != company.LocalCurrency && req.DocumentType != "RECEIPT") errors.Add(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P2", p + "/currency", ("currency", currency), ("reason", "only a receipt is valued in a foreign currency")));
             // lot and serial (3.8.1)
             TrackingRow? tracking = null;
             if (item.TrackingMode == "NONE")
@@ -337,13 +337,27 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         Guid stockId = Guid.NewGuid();
         string costScope = await ReadCostScopeAsync(tx, tenantId, companyId, req.PostingDate, ct);
         var engine = new Derivation(tx, tenantId, companyId, req.PostingDate, lcScale, costScope, stockId);
+        // 10, 4.2: a receipt priced in a foreign currency is valued in it and converted at the rate of the posting date; the journal is in that currency (the GR/IR item is in it, 11, 7.2)
+        string? foreignCurrency = req.Lines.Select(x => x.Currency).FirstOrDefault(c => c is not null && c != company.LocalCurrency);
+        if (foreignCurrency is not null)
+        {
+            if (req.Lines.Any(x => x.UnitPrice is not null && x.Currency is null)) return Reject(Error("SCHEMA.INVALID_VALUE", "P1", "/lines", ("reason", "a receipt with a foreign currency has the currency on every priced line")));
+            int fallbackDays = await JournalDocumentPoster.ReadFallbackDaysAsync(tx, tenantId, ct);
+            string? pivotCurrency = await JournalDocumentPoster.ReadPivotAsync(tx, tenantId, ct);
+            var rateErrors = new List<CommandError>();
+            var rate = await JournalDocumentPoster.LookupRateAsync(tx, tenantId, foreignCurrency, company.LocalCurrency, req.PostingDate, fallbackDays, pivotCurrency, [], [], rateErrors, "local", ct);
+            if (rateErrors.Count > 0) return Reject(rateErrors[0]);
+            engine.ForeignCurrency = foreignCurrency; engine.ForeignRate = rate.Value; engine.ForeignScale = await ScaleOfAsync(tx, foreignCurrency, ct);
+        }
+        string txCurrency = foreignCurrency ?? company.LocalCurrency;
         var derived = await engine.DeriveAsync(req, infos!, options, ct);
         if (derived is not null) return Reject(derived);
         var planned = engine.Moves;
+        if (foreignCurrency is not null && engine.Pairs.Any(x => x.ValueTc is null)) return Reject(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P4", "/lines", ("reason", "a movement with no value in the transaction currency in a foreign-currency document")));
         if (planned.Count == 0) return Reject(Error("SCHEMA.NO_EFFECTIVE_CHANGE", "P6", "/lines", ("reason", "no line has a difference")));
 
         // the derived journal (10, 7): one debit and one credit line per valued movement, the accounts from the account determination
-        var built = await BuildJournalAsync(tx, tenantId, companyId, company, groupCurrency, ledger, req.PostingDate, engine.Pairs, ct);
+        var built = await BuildJournalAsync(tx, tenantId, companyId, company, groupCurrency, ledger, req.PostingDate, engine.Pairs, ct, foreignCurrency);
         if (built.Error is not null) return Reject(built.Error);
         var journalLines = built.Lines;
         var creditLineOf = built.CreditLineOf;
@@ -361,8 +375,8 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         string number = Core.Posting.PostingRules.FormatNumber(docSeries.Prefix, docSeries.IncludeFiscalYear, docSeries.Separator, docSeries.NumberLength, fiscalYear, sequenceNo);
         long chainSeq = stockSeq + 1;
         string stockType = StockValuation.DocumentTypeOf(req.DocumentType);
-        string? currencyTc = planned.Any(m => m.ValueTc is not null) ? company.LocalCurrency : null;
-        var movementRows = planned.Select(m => (IReadOnlyDictionary<string, object?>)MovementRow(tenantId, companyId, stockId, chainSeq, req.PostingDate, m, company.LocalCurrency)).ToList();
+        string? currencyTc = planned.Any(m => m.ValueTc is not null) ? txCurrency : null;
+        var movementRows = planned.Select(m => (IReadOnlyDictionary<string, object?>)MovementRow(tenantId, companyId, stockId, chainSeq, req.PostingDate, m, txCurrency)).ToList();
         var consumptionRows = planned.SelectMany(m => m.Consumptions.Select(c => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
             ["tenant_id"] = tenantId, ["company_id"] = companyId, ["stock_document_id"] = stockId, ["line_no"] = m.LineNo, ["layer_doc_id"] = c.LayerDoc, ["layer_line_no"] = c.LayerLine,
@@ -389,7 +403,7 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         {
             var posted = await ClosingDocuments.PostAsync(ledger, ctx with { SourceSystem = "INVENTORY" },
                 new DocumentSpec(stockType, commandName, journalSeries!, fiscalYear, periodNo, recheck.SoftCloseOverride, req.PostingDate, ctx.IdempotencyKey + "#J",
-                    DetailDigest: rowHash, Origin: "STOCK", TransactionCurrency: company.LocalCurrency, DocumentId: jid), journalLines, null, ct);
+                    DetailDigest: rowHash, Origin: "STOCK", TransactionCurrency: txCurrency, DocumentId: jid), journalLines, null, ct);
             if (posted.Error is not null) return Reject(posted.Error);
             journal = posted.Document;
             if (journal is not null && options?.AfterJournal is { } afterJournal) await afterJournal(tx, journal, creditLineOf);
@@ -420,7 +434,7 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
             cmd.Parameters.AddWithValue("prev", stockPrev); cmd.Parameters.AddWithValue("row", rowHash);
             await cmd.ExecuteNonQueryAsync(ct);
         }
-        await WriteMovementsAsync(tx, tenantId, companyId, stockId, chainSeq, req.PostingDate, planned, company.LocalCurrency, ct);
+        await WriteMovementsAsync(tx, tenantId, companyId, stockId, chainSeq, req.PostingDate, planned, txCurrency, ct);
         await ClearingPoster.MoveHeadAsync(tx, tenantId, companyId, StockHash2.ChainType, "", chainSeq, rowHash, StockHash2.Version, ct);
         Guid logId = options?.WriteLog == false ? Guid.Empty : await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, commandName, fingerprint, "STOCK_DOCUMENT", stockId, ct);
 
@@ -443,7 +457,7 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
 
     /// <summary>The derived journal of a stock document (10, 7): per pair one debit and one credit line, the accounts from the account determination of the role, the group and reporting amounts at the rates of the date.</summary>
     internal static async Task<(List<NewLine> Lines, Dictionary<int, int> CreditLineOf, CommandError? Error)> BuildJournalAsync(
-        TenantTransaction tx, Guid tenantId, Guid companyId, JournalDocumentPoster.CompanyRow company, string groupCurrency, ClosingLedger ledger, DateOnly date, IReadOnlyList<Derivation.JournalPair> pairs, CancellationToken ct)
+        TenantTransaction tx, Guid tenantId, Guid companyId, JournalDocumentPoster.CompanyRow company, string groupCurrency, ClosingLedger ledger, DateOnly date, IReadOnlyList<Derivation.JournalPair> pairs, CancellationToken ct, string? foreignCurrency = null)
     {
         var journalLines = new List<NewLine>();
         var creditLineOf = new Dictionary<int, int>();   // request index to the line of the journal that holds its credit (a receipt: the GR/IR line)
@@ -473,7 +487,8 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
                 {
                     decimal lc = sign * pair.Value, gc = Math.Round(lc * rateGc, gcScale, MidpointRounding.AwayFromZero);
                     decimal? rc = company.ReportingCurrency is null ? null : Math.Round(lc * rateRc, rcScale!.Value, MidpointRounding.AwayFromZero);
-                    NewLine line = ClosingDocuments.Line(ledger, accountId, "BASE", lc, lc, gc, rc, date);
+                    decimal tcAmount = foreignCurrency is not null ? sign * (pair.ValueTc ?? pair.Value) : lc;
+                    NewLine line = ClosingDocuments.Line(ledger, accountId, "BASE", tcAmount, lc, gc, rc, date);
                     // a GR/IR line is a GL open item without partner and due date (ADR-040)
                     journalLines.Add(role == "GR_IR" ? line with { OpenItem = new OpenItemSpec(null, null, null, null, null, null) } : line);
                     if (sign < 0m && pair.CreditRequestIndex is { } creditIndex) creditLineOf[creditIndex] = journalLines.Count;

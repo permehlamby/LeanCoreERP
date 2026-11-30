@@ -1399,6 +1399,91 @@ public class FulfilmentTests
     }
 
     [Fact]
+    public async Task AReceiptPricedInAForeignCurrencyIsValuedAtTheRateOfTheDateAndPostsTheGrIrCreditInThatCurrency()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-10', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-10', 0.9)");
+        var stock = new StockCommands(t.App);
+        var r = await stock.PostAsync(t.TenantId, Ctx(s, "fx1", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "RECEIPT", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10),
+            [new StockLineInput("D1", s.Item, s.Warehouse, 10, "C62", UnitPrice: 10m, Currency: "USD")]));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        var m = r.Value!;
+        // 10 at 10 USD = 100 USD, 700 DKK at 7.0: inventory in local currency, the GR/IR credit in USD
+        Assert.Equal((700m, -700m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal((100m, 700m, "USD"), (
+            await t.ScalarAsync<decimal>($"select value_tc from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select value_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}'"),
+            await t.ScalarAsync<string>($"select currency_tc from core.stock_document where tenant_id = @t and stock_document_id = '{m.StockDocumentId}'")));
+        Assert.Equal(("USD", -100m, -700m), (
+            await t.ScalarAsync<string>($"select transaction_currency from core.journal_document where tenant_id = @t and document_id = '{m.JournalDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{m.JournalDocumentId}' and account_id = '{s.GrIr}'"),
+            await t.ScalarAsync<decimal>($"select amount_lc from core.journal_line where tenant_id = @t and document_id = '{m.JournalDocumentId}' and account_id = '{s.GrIr}'")));
+
+        // an issue takes the local value, a foreign currency on anything but a receipt is refused, and a mix of currencies too
+        Assert.Equal(["LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await stock.PostAsync(t.TenantId, Ctx(s, "fx2", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "ADJUSTMENT", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10),
+            [new StockLineInput("D1", s.Item, s.Warehouse, 1, "C62", UnitPrice: 10m, Currency: "USD", Adjustment: new StockAdjustment("DELTA", "IN"))], ReasonCode: "FOUND"))));
+        Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await stock.PostAsync(t.TenantId, Ctx(s, "fx3", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "RECEIPT", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10),
+            [new StockLineInput("D1", s.Item, s.Warehouse, 1, "C62", UnitPrice: 10m, Currency: "USD"), new StockLineInput("D2", s.Item, s.Warehouse, 1, "C62", UnitPrice: 10m)]))));
+        var issue = await stock.PostAsync(t.TenantId, Ctx(s, "fx4", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "ISSUE", new DateOnly(2026, 3, 11), new DateOnly(2026, 3, 11),
+            [new StockLineInput("I1", s.Item, s.Warehouse, 4, "C62")]));
+        Assert.True(issue.Status == CommandStatus.Ok, Describe(issue));
+        Assert.Equal((420m, 280m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.Cogs)));
+
+        // the reversal of the receipt would take back what is consumed; the unconsumed rest of another receipt reverses in its currency
+        var second = await stock.PostAsync(t.TenantId, Ctx(s, "fx5", "stock.post"), new PostStockDocumentRequest(t.CompanyId, "RECEIPT", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10),
+            [new StockLineInput("D1", s.Item, s.Warehouse, 5, "C62", UnitPrice: 8m, Currency: "USD")]));
+        Assert.True(second.Status == CommandStatus.Ok, Describe(second));
+        var rev = await stock.ReverseAsync(t.TenantId, Ctx(s, "fx6", "stock.reverse"), new(t.CompanyId, second.Value!.StockDocumentId, "CORRECTION"));
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
+        Assert.Equal((420m, -700m + 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+        foreach (string chain in new[] { "LEDGER", "STOCK" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
+    public async Task AReceiptOfAForeignCurrencyPurchaseOrderIsValuedInTheOrderCurrencyAndItsReturnAndInvoiceAreNotBuilt()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '2026-03-10', 7.0), (@t, 'SPOT', 'USD', 'EUR', date '2026-03-10', 0.9)");
+        var created = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "po-usd", "purchase.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "USD"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DK")),
+            [D(("item_id", s.Item), ("quantity", 30), ("unit_code", "C62"), ("unit_price", 10), ("warehouse_id", s.Warehouse), ("destination_country", "DK"))]));
+        Assert.True(created.Status == CommandStatus.Ok, Describe(created));
+        var po = created.Value!;
+
+        // 10 of 30 at 10 USD: 100 USD, 700 DKK at 7.0, the GR/IR credit in USD
+        var receipt = await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.OrderId, 1, 10, "C62", s.Warehouse)]));
+        Assert.True(receipt.Status == CommandStatus.Ok, Describe(receipt));
+        var m = receipt.Value!;
+        Assert.Equal((700m, -700m, 700m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr), m.Lines[0].ValueLc ?? 0m));
+        Assert.Equal(("USD", -100m, "USD", 10m), (
+            await t.ScalarAsync<string>($"select transaction_currency from core.journal_document where tenant_id = @t and document_id = '{m.JournalDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{m.JournalDocumentId}' and account_id = '{s.GrIr}'"),
+            await t.ScalarAsync<string>($"select currency from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'"),
+            await t.ScalarAsync<decimal>($"select unit_price from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'")));
+
+        // the invoice of stock in a foreign currency and the return of such a receipt are not built, the reversal is
+        Assert.Equal(["LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 125, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 10, 100, pur.Code, 25)]))));
+        Assert.Equal(["LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT"], Codes(await new ReturnCommands(t.App).PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr1", "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 12), [new("R1", m.DocumentId, 1, 2, "C62", "DAMAGED")]))));
+        var rev = await s.Cmds.ReverseReceiptAsync(t.TenantId, Ctx(s, "rr1", "purchase.receive"), new(t.CompanyId, m.DocumentId, "CORRECTION"));
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
+        Assert.Equal((0m, 0m), (await BalanceAsync(s, s.Inventory), await BalanceAsync(s, s.GrIr)));
+        foreach (string chain in new[] { "LEDGER", "STOCK", "FULFILMENT" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
     public async Task ACreditNoteCanCreditLinesOfSeveralInvoicesOfOneSupplier()
     {
         var s = await SetupAsync();

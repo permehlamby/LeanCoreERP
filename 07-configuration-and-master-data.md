@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2bs Receipts in a foreign currency (F-IMPL-113, 2026-11-30)
+
+PROPOSED, written down so that spec and code agree. It builds on 10, 4.2, 7, 11, 7.1 and 13.2bn. No migration.
+
+1. **Built.** A priced receipt, direct or against a purchase order in a foreign currency, is valued in that currency and converted at the rate of the posting date; the journal and the GR/IR item are in the currency; the reversal mirrors it.
+2. **Choices.** One currency per document. Cost layers and balances stay local. A return of such a receipt is not built.
+3. **Not built.** The supplier invoice and credit note for stock in a foreign currency, landed cost in a foreign currency, the realised exchange difference at the GR/IR clearing of the order commands.
+
 ### 13.2br Returns of dropship confirmations, first slice (F-IMPL-112, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 11, 5.4, 5.6 and 13.2bk, 13.2bq.

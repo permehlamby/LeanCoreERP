@@ -212,8 +212,10 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("p", party);
             if (await cmd.ExecuteScalarAsync(ct) as string == "RESTRICTED") return Reject(Error("MASTER.PARTNER_RESTRICTED", "P2", "/lines", ("partner_id", party)));
         }
-        if (kind.Order.Kind == "PURCHASE" && orders.Values.Any(o => o.Currency != company.LocalCurrency))
-            return Reject(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/lines", ("currency", orders.Values.First(o => o.Currency != company.LocalCurrency).Currency)));
+        // 11, 7.1: the orders of one receipt are in one currency; a foreign one values the receipt in it (10, 4.2) and the GR/IR credit is in it
+        if (kind.Order.Kind == "PURCHASE" && orders.Values.Select(o => o.Currency).Distinct().Count() > 1)
+            return Reject(Error("SCHEMA.INVALID_VALUE", "P2", "/lines", ("reason", "the orders of one receipt are in one currency")));
+        string? fxCurrency = kind.Order.Kind == "PURCHASE" && orders.Values.First().Currency != company.LocalCurrency ? orders.Values.First().Currency : null;
 
         // the lines: the order lines, the base quantities, the progress under the lock and the limit with the over tolerance
         int lcScale = 2;
@@ -316,7 +318,7 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
                 if (kind.Order.Kind == "PURCHASE")
                 {
                     unitPrice = Math.Round(Num(w.OrderLine, "unit_price"), 4);
-                    currency = company.LocalCurrency;
+                    currency = fxCurrency ?? company.LocalCurrency;
                 }
                 lineRows.Add(new Dictionary<string, object?>
                 {
@@ -349,16 +351,18 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
             var requestWork = new List<int>();   // the work of every request line of the stock document
             bool purchase = kind.Order.Kind == "PURCHASE";
             covers = purchase ? await PlanCoverageAsync(tx, tenantId, companyId, work, lcScale, ct) : [];
+            if (fxCurrency is not null && covers.Count > 0) throw new CoverRejection(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P4", "/lines", ("currency", fxCurrency), ("reason", "an invoice before receipt covers the receipt")));
+int valueScale = lcScale;            if (fxCurrency is not null)                await using (var scaleCmd = tx.Command("select minor_units from platform.ref_currency where currency_code = @c"))                {                    scaleCmd.Parameters.AddWithValue("c", fxCurrency);                    valueScale = Convert.ToInt32(await scaleCmd.ExecuteScalarAsync(ct) ?? 2, CultureInfo.InvariantCulture);                }
             foreach (Work w in work.Where(w => w.Stocked))
             {
                 int first = stockInputs.Count;
                 decimal orderedNet = purchase ? Num(w.OrderLine, "net_amount") : 0m, orderedBase = purchase ? Num(w.OrderLine, "base_quantity") : 0m;
                 if (!covers.TryGetValue(w.Index, out var pieces))
                 {
-                    stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, w.Input.Quantity, w.Input.UnitCode, w.Input.LocationId,
+                    stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, w.Input.Quantity, w.Input.UnitCode, w.Input.LocationId, Currency: purchase ? fxCurrency : null,
                         ReservationId: purchase ? null : await OrderCommands.ActiveReservationOfLineAsync(tx, tenantId, companyId, w.Input.OrderId, w.Input.OrderLineNo, w.Warehouse!.Value, ct)));
                     requestWork.Add(w.Index);
-                    if (purchase) values[first] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity, lcScale);
+                    if (purchase) values[first] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity, valueScale);
                     stockMap[w.Index] = (first, 1);
                     continue;
                 }
