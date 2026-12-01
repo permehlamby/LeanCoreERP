@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cb Dropship lines in a foreign currency (F-IMPL-122, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bk, 13.2bs, 13.2bt, 13.2bu and 13.2bx. No migration.
+
+1. **Built.** A dropship confirmation of a purchase line in a foreign currency posts its DROPSHIP_COST journal in the order currency (the quantity share of the line net amount); the local value is that at the rate of the confirmation date and is the `value_lc` of the confirmation. The supplier invoice in that currency matches the DROPSHIP_CLEARING item: the price difference is cost of goods sold at the rate of the invoice date and the clearing carries the realised exchange difference document. A credit note by amount takes COGS out at the book rate of the confirmation (its `value_lc` over the transaction amount of its journal), the rest to the amount at the rate of the credit date is the exchange difference. A sales return posts its journal in the currency of the confirmation with the cumulative transaction share and the book value in local currency; the return that completes the confirmation takes the rest in both currencies. The reversals of all of these use the existing paths.
+2. **Choices.** The transaction value of a confirmation is read from the COGS line of its journal, no column is added. A sales return takes the group and reporting amounts at the rate of the return date, not at the book rate of the confirmation. The lines of one return must have confirmations in one currency (`SCHEMA.INVALID_VALUE`). Test rates must agree across currencies (USD to EUR is USD to DKK times 0.134), else a cleared amount exceeds the line (a DB check).
+3. **Not built.** The clearing of the debit item of a return against the credit of its confirmation (also not built in local currency, 13.2br); a supplier invoice after a return stays `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT`; a sales invoice in a foreign currency for the sales side of a dropship line is not touched; the confirmation of a line whose purchase currency differs from its sales currency posts the cost in the purchase currency only.
+
 ### 13.2ca Invoice before receipt in a foreign currency (F-IMPL-121, 2026-11-30)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bt, 11, 7.1 and 7.2. No migration.
