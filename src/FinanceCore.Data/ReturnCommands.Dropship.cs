@@ -43,7 +43,7 @@ public sealed partial class ReturnCommands
     };
 
     private async Task<CommandResult<FulfilmentResult>> PostDropshipCoreAsync(
-        TenantTransaction tx, Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, List<In> lines, byte[] fingerprint, CancellationToken ct)
+        TenantTransaction tx, Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, Guid? pairedReturnId, List<In> lines, byte[] fingerprint, CancellationToken ct)
     {
         var errors = new List<CommandError>();
         var confs = new Dictionary<Guid, DConf>();
@@ -156,6 +156,35 @@ public sealed partial class ReturnCommands
         }
         if (errors.Count > 0) return CommandResult<FulfilmentResult>.Rejected(errors);
 
+        // the pair (11, 5.6, 13.2cf): the return of the other side that this return completes, posted, not reversed, not in a pair, with the same confirmations and quantities
+        if (pairedReturnId is { } other)
+        {
+            Kind otherKind = kind.Sales ? PurchaseKind : SalesKind;
+            string? otherStatus = null; bool otherMirror = false;
+            await using (var cmd = tx.Command($"select status, reversal_of_return_id is not null from core.{otherKind.Header} where tenant_id = @t and company_id = @c and return_id = @i for update"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", other);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct)) { otherStatus = r.GetString(0); otherMirror = r.GetBoolean(1); }
+            }
+            if (otherStatus != "posted" || otherMirror) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/paired_return_id", ("reason", "a posted " + (kind.Sales ? "purchase" : "sales") + " return that is not a reversal")));
+            await using (var cmd = tx.Command("select exists (select 1 from core.dropship_return_pair where tenant_id = @t and company_id = @c and (sales_return_id = @i or purchase_return_id = @i))"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", other);
+                if ((bool)(await cmd.ExecuteScalarAsync(ct))!) return Reject(Error("SCHEMA.INVALID_VALUE", "P2", "/paired_return_id", ("reason", "the return is in a pair already")));
+            }
+            var theirs = new Dictionary<Guid, decimal>();
+            await using (var cmd = tx.Command($"select dropship_confirmation_id, base_quantity from core.{otherKind.Line} where tenant_id = @t and company_id = @c and return_id = @i and dropship_confirmation_id is not null"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", other);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct)) theirs[r.GetGuid(0)] = r.GetDecimal(1);
+            }
+            var ours = work.ToDictionary(w => w.Conf.Id, w => w.BaseQty);
+            if (theirs.Count != ours.Count || ours.Any(o => !theirs.TryGetValue(o.Key, out decimal q) || q != o.Value))
+                return Reject(Error("SCHEMA.INVALID_VALUE", "P2", "/paired_return_id", ("reason", "the pair returns the same confirmations in the same quantities")));
+        }
+
         int fiscalYear;
         await using (var cmd = tx.Command("select fiscal_year from core.fiscal_year where tenant_id = @t and company_id = @c and start_date <= @d and end_date >= @d"))
         {
@@ -212,6 +241,13 @@ public sealed partial class ReturnCommands
                 await cmd.ExecuteNonQueryAsync(ct);
             }
             await InsertDropshipLinesAsync(t, kind, tenantId, companyId, documentId, lineRows, ct);
+            if (pairedReturnId is { } partner)
+            {
+                await using var pairCmd = t.Command("insert into core.dropship_return_pair (tenant_id, company_id, sales_return_id, purchase_return_id, created_by) values (@t, @c, @s, @p, @by)");
+                pairCmd.Parameters.AddWithValue("t", tenantId); pairCmd.Parameters.AddWithValue("c", companyId); pairCmd.Parameters.AddWithValue("s", kind.Sales ? documentId : partner);
+                pairCmd.Parameters.AddWithValue("p", kind.Sales ? partner : documentId); pairCmd.Parameters.AddWithValue("by", ctx.Actor);
+                await pairCmd.ExecuteNonQueryAsync(ct);
+            }
             await ClearingPoster.MoveHeadAsync(t, tenantId, companyId, FulfilmentHash2.ChainType, "", chainSeq, rowHash, FulfilmentHash2.Version, ct);
             await CommandSupport.WriteOutboxAsync(t, tenantId, companyId, ctx, "return.posted", kind.Sales ? "SALES_RETURN" : "PURCHASE_RETURN", $"{companyId:D}/{documentId:D}", "POSTED", at, isAudit: true,
                 JsonSerializer.Serialize(new Dictionary<string, object?> { ["chain_type"] = "FULFILMENT", ["scope"] = "", ["chain_seq"] = chainSeq, ["row_hash"] = Canonical.FormatHex32(rowHash) }),
@@ -388,7 +424,7 @@ public sealed partial class ReturnCommands
 
     /// <summary>The reversal of a dropship return (5.6): a mirror return with the negative quantities and values, a node of the FULFILMENT chain, and for a sales return the mirror of its journal.</summary>
     private async Task<CommandResult<FulfilmentResult>> ReverseDropshipAsync(
-        TenantTransaction tx, Kind kind, string commandName, Guid tenantId, CommandContext ctx, ReverseReturnRequest req, byte[] fingerprint, Guid party, Guid? journal, DateOnly date, CancellationToken ct)
+        TenantTransaction tx, Kind kind, string commandName, Guid tenantId, CommandContext ctx, ReverseReturnRequest req, byte[] fingerprint, Guid party, Guid? journal, DateOnly date, CancellationToken ct, bool finish = true)
     {
         Guid companyId = req.CompanyId, originalId = req.ReturnId;
         var original = new List<(int LineNo, Guid Conf, Guid OrderId, int OrderLine, Guid Item, decimal Qty, string Unit, decimal Base, string Reason, decimal Value)>();
@@ -509,9 +545,69 @@ public sealed partial class ReturnCommands
             await NodeAsync(tx, null);
             await AfterAsync(tx, null, ct);
         }
+        // the reversal of one side of a pair leaves the log, the commit and the result to the caller, which reverses the other side in the same transaction
+        if (!finish) return CommandResult<FulfilmentResult>.Ok(await LoadDropshipAsync(tx, kind, tenantId, companyId, mirrorId, ct), Guid.Empty);
         Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, commandName, fingerprint, kind.Sales ? "SALES_RETURN" : "PURCHASE_RETURN", mirrorId, ct);
         FulfilmentResult result = await LoadDropshipAsync(tx, kind, tenantId, companyId, mirrorId, ct);
         await tx.CommitAsync(ct);
         return CommandResult<FulfilmentResult>.Ok(result, logId);
+    }
+
+    /// <summary>
+    /// The dropship pair (11, 5.6, 13.2cf): a return that is in a pair with a posted return of the other side is reversed together with it in one transaction, the sales return first (the lock order of the
+    /// order rows is sales, then purchase). Either command needs both permissions. A return of a confirmation without a pair, or whose partner is reversed already, is reversed alone.
+    /// </summary>
+    private async Task<CommandResult<FulfilmentResult>> ReverseDropshipPairedAsync(
+        TenantTransaction tx, Kind kind, string commandName, Guid tenantId, CommandContext ctx, ReverseReturnRequest req, byte[] fingerprint, Guid party, Guid? journal, DateOnly date, CancellationToken ct)
+    {
+        Guid companyId = req.CompanyId;
+        Guid? partner = null;
+        await using (var cmd = tx.Command($"select {(kind.Sales ? "purchase_return_id" : "sales_return_id")} from core.dropship_return_pair where tenant_id = @t and company_id = @c and {(kind.Sales ? "sales_return_id" : "purchase_return_id")} = @i"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", req.ReturnId);
+            partner = await cmd.ExecuteScalarAsync(ct) as Guid?;
+        }
+        Kind otherKind = kind.Sales ? PurchaseKind : SalesKind;
+        string? otherStatus = null; Guid otherParty = Guid.Empty; Guid? otherJournal = null; DateOnly otherDate = default;
+        if (partner is { } p)
+        {
+            await using var cmd = tx.Command($"select status, {otherKind.PartyColumn}, journal_document_id, return_date from core.{otherKind.Header} where tenant_id = @t and company_id = @c and return_id = @i");
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", p);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct)) { otherStatus = r.GetString(0); otherParty = r.GetGuid(1); otherJournal = r.IsDBNull(2) ? null : r.GetGuid(2); otherDate = DateOnly.FromDateTime(r.GetDateTime(3)); }
+        }
+        Guid salesReturn = kind.Sales ? req.ReturnId : partner ?? Guid.Empty;
+        // a sales return that a supplier credit note by return credits is reversed after the credit note (11, 5.6, 13.2ce)
+        await using (var cmd = tx.Command("select exists (select 1 from core.purchase_invoice_line where tenant_id = @t and company_id = @c and return_id = @r group by return_line_no having sum(base_quantity) <> 0)"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("r", salesReturn);
+            if (kind.Sales || partner is not null)
+                if ((await cmd.ExecuteScalarAsync(ct)) is true) return Reject(Error("ORDER.RETURN_CREDITED", "P6", "/return_id", ("reason", "the credit note is reversed first")));
+        }
+        if (partner is null || otherStatus != "posted") return await ReverseDropshipAsync(tx, kind, commandName, tenantId, ctx, req, fingerprint, party, journal, date, ct);
+
+        if (!ctx.Permissions.Contains(otherKind.Permission)) return Reject(Error("AUTH.PERMISSION_MISSING", "P0", "", ("permission", otherKind.Permission), ("reason", "the reversal of a pair needs both return permissions")));
+        string baseKey = ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey;
+        CommandContext partnerCtx = ctx with { IdempotencyKey = baseKey + "#P" };
+        var partnerReq = req with { ReturnId = partner.Value };
+        string salesCommand = "sales-returns:reverse", purchaseCommand = "purchase-returns:reverse";
+        CommandResult<FulfilmentResult> own, other;
+        if (kind.Sales)
+        {
+            own = await ReverseDropshipAsync(tx, kind, salesCommand, tenantId, ctx, req, fingerprint, party, journal, date, ct, finish: false);
+            if (own.Status != CommandStatus.Ok) return own;
+            other = await ReverseDropshipAsync(tx, otherKind, purchaseCommand, tenantId, partnerCtx, partnerReq, fingerprint, otherParty, otherJournal, req.PostingDate ?? otherDate, ct, finish: false);
+        }
+        else
+        {
+            other = await ReverseDropshipAsync(tx, otherKind, salesCommand, tenantId, partnerCtx, partnerReq, fingerprint, otherParty, otherJournal, req.PostingDate ?? otherDate, ct, finish: false);
+            if (other.Status != CommandStatus.Ok) return other;
+            own = await ReverseDropshipAsync(tx, kind, purchaseCommand, tenantId, ctx, req, fingerprint, party, journal, date, ct, finish: false);
+        }
+        if (own.Status != CommandStatus.Ok) return own;
+        if (other.Status != CommandStatus.Ok) return other;
+        Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, commandName, fingerprint, kind.Sales ? "SALES_RETURN" : "PURCHASE_RETURN", own.Value!.DocumentId, ct);
+        await tx.CommitAsync(ct);   // the deferred checks: the chains, the journal, the clearing, the outbox position
+        return CommandResult<FulfilmentResult>.Ok(own.Value, logId);
     }
 }

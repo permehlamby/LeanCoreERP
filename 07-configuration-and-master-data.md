@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cf The dropship pair of returns (F-IMPL-126, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2br, 13.2cc, 13.2ce and 11, 5.4 and 5.6. **Migration 0069** (the table `dropship_return_pair`), to be applied by the owner.
+
+1. **Built.** The second return of a pair (a sales return and a purchase return of the same confirmations in the same quantities) names the first in `paired_return_id`; the link is a row of its own, written once and never changed. `sales-returns:reverse` and `purchase-returns:reverse` of a paired return reverse both returns in one transaction, the sales return first (the lock order of the order rows), with one command log entry for the requested return, and need both permissions `sales.return` and `purchase.return`. A return without a pair, and a return whose partner is reversed already, is reversed alone.
+2. **Choices.** The pairing is explicit and made when the second return is posted; an earlier return cannot be paired afterwards. The link is outside the chain hash because the headers change only their status. A dropship sales return that a supplier credit note by return credits is not reversed before the credit note (`ORDER.RETURN_CREDITED`), also when it is not in a pair.
+3. **Not built.** A pair of three or more returns, a partial reversal of one side only while the pair stands, and the pairing of returns posted before migration 0069.
+
 ### 13.2ce Credit note by return of a dropship line (F-IMPL-125, 2026-12-01)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bq, 13.2cc, 13.2cd and 11, 7.3. No migration.

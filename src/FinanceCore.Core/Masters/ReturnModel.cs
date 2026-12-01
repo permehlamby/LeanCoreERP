@@ -7,11 +7,11 @@ namespace FinanceCore.Core.Masters;
 /// <summary>A line returns a delivery line, or (11, 5.4) a dropship confirmation: DropshipConfirmationId is then set and the delivery is empty (Guid.Empty, line 0).</summary>
 public sealed record SalesReturnLineInput(string LineRef, Guid DeliveryId, int DeliveryLineNo, decimal Quantity, string UnitCode, string ReasonCode, string? Disposition = null, Guid? LocationId = null, Guid? DropshipConfirmationId = null);
 
-public sealed record PostSalesReturnRequest(Guid CompanyId, DateOnly ReturnDate, IReadOnlyList<SalesReturnLineInput> Lines, string? SourceDocumentRef = null);
+public sealed record PostSalesReturnRequest(Guid CompanyId, DateOnly ReturnDate, IReadOnlyList<SalesReturnLineInput> Lines, string? SourceDocumentRef = null, Guid? PairedReturnId = null);
 
 public sealed record PurchaseReturnLineInput(string LineRef, Guid ReceiptId, int ReceiptLineNo, decimal Quantity, string UnitCode, string ReasonCode, string? Disposition = null, Guid? LocationId = null, Guid? DropshipConfirmationId = null);
 
-public sealed record PostPurchaseReturnRequest(Guid CompanyId, DateOnly ReturnDate, IReadOnlyList<PurchaseReturnLineInput> Lines, string? SourceDocumentRef = null);
+public sealed record PostPurchaseReturnRequest(Guid CompanyId, DateOnly ReturnDate, IReadOnlyList<PurchaseReturnLineInput> Lines, string? SourceDocumentRef = null, Guid? PairedReturnId = null);
 
 /// <summary>sales-returns:reverse and purchase-returns:reverse (11, 5.6): the owning commands of a return, its STOCK_RETURN document and its journal. posting_date defaults to the return date.</summary>
 public sealed record ReverseReturnRequest(Guid CompanyId, Guid ReturnId, string ReasonCode, DateOnly? PostingDate = null);
@@ -27,10 +27,10 @@ public static class ReturnRules
             : Math.Round(originalValue * returnedQuantity / originalQuantity, currencyScale, MidpointRounding.AwayFromZero);
 
     public static byte[] Fingerprint(PostSalesReturnRequest r) =>
-        MasterRules.Fingerprint("sales-returns:post", $"{r.CompanyId:D}|{r.ReturnDate:yyyy-MM-dd}|{r.SourceDocumentRef}|" + string.Join("#", r.Lines.Select(x =>
+        MasterRules.Fingerprint("sales-returns:post", $"{r.CompanyId:D}|{r.ReturnDate:yyyy-MM-dd}|{r.SourceDocumentRef}|{r.PairedReturnId?.ToString("D") ?? "-"}|" + string.Join("#", r.Lines.Select(x =>
             string.Join("|", x.LineRef, x.DeliveryId.ToString("D"), x.DeliveryLineNo, x.Quantity.ToString(CultureInfo.InvariantCulture), x.UnitCode, x.ReasonCode, x.Disposition ?? "-", x.LocationId?.ToString("D") ?? "-", x.DropshipConfirmationId?.ToString("D") ?? "-"))));
 
     public static byte[] Fingerprint(PostPurchaseReturnRequest r) =>
-        MasterRules.Fingerprint("purchase-returns:post", $"{r.CompanyId:D}|{r.ReturnDate:yyyy-MM-dd}|{r.SourceDocumentRef}|" + string.Join("#", r.Lines.Select(x =>
+        MasterRules.Fingerprint("purchase-returns:post", $"{r.CompanyId:D}|{r.ReturnDate:yyyy-MM-dd}|{r.SourceDocumentRef}|{r.PairedReturnId?.ToString("D") ?? "-"}|" + string.Join("#", r.Lines.Select(x =>
             string.Join("|", x.LineRef, x.ReceiptId.ToString("D"), x.ReceiptLineNo, x.Quantity.ToString(CultureInfo.InvariantCulture), x.UnitCode, x.ReasonCode, x.Disposition ?? "-", x.LocationId?.ToString("D") ?? "-", x.DropshipConfirmationId?.ToString("D") ?? "-"))));
 }

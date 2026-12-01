@@ -41,15 +41,15 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
     private sealed record In(string LineRef, Guid SourceId, int SourceLineNo, decimal Quantity, string UnitCode, string ReasonCode, string? Disposition, Guid? LocationId, Guid? ConfirmationId = null);
 
     public Task<CommandResult<FulfilmentResult>> PostSalesReturnAsync(Guid tenantId, CommandContext ctx, PostSalesReturnRequest req, CancellationToken ct = default) =>
-        PostAsync(SalesKind, tenantId, ctx, req.CompanyId, req.ReturnDate, req.SourceDocumentRef,
+        PostAsync(SalesKind, tenantId, ctx, req.CompanyId, req.ReturnDate, req.SourceDocumentRef, req.PairedReturnId,
             (req.Lines ?? []).Select(l => new In(l.LineRef, l.DeliveryId, l.DeliveryLineNo, l.Quantity, l.UnitCode, l.ReasonCode, l.Disposition, l.LocationId, l.DropshipConfirmationId)).ToList(), ReturnRules.Fingerprint(req), ct);
 
     public Task<CommandResult<FulfilmentResult>> PostPurchaseReturnAsync(Guid tenantId, CommandContext ctx, PostPurchaseReturnRequest req, CancellationToken ct = default) =>
-        PostAsync(PurchaseKind, tenantId, ctx, req.CompanyId, req.ReturnDate, req.SourceDocumentRef,
+        PostAsync(PurchaseKind, tenantId, ctx, req.CompanyId, req.ReturnDate, req.SourceDocumentRef, req.PairedReturnId,
             (req.Lines ?? []).Select(l => new In(l.LineRef, l.ReceiptId, l.ReceiptLineNo, l.Quantity, l.UnitCode, l.ReasonCode, l.Disposition, l.LocationId, l.DropshipConfirmationId)).ToList(), ReturnRules.Fingerprint(req), ct);
 
     private async Task<CommandResult<FulfilmentResult>> PostAsync(
-        Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, List<In> lines, byte[] fingerprint, CancellationToken ct)
+        Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, Guid? pairedReturnId, List<In> lines, byte[] fingerprint, CancellationToken ct)
     {
         if (!ctx.Permissions.Contains(kind.Permission)) return Reject(Error("AUTH.PERMISSION_MISSING", "P0", "", ("permission", kind.Permission)));
         var errors = MasterSupport.ValidateContext(ctx);
@@ -84,7 +84,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
                         ? CommandResult<FulfilmentResult>.Failed(Error("SYSTEM.REPLAY_RESULT_MISSING", "P1", ""))
                         : CommandResult<FulfilmentResult>.Ok(await LoadAnyAsync(tx, kind, tenantId, companyId, earlier.EntityId.Value, ct), earlier.CommandLogId, replay: true);
                 }
-                return await PostCoreAsync(tx, kind, tenantId, ctx, companyId, date, sourceRef, lines, fingerprint, ct);
+                return await PostCoreAsync(tx, kind, tenantId, ctx, companyId, date, sourceRef, pairedReturnId, lines, fingerprint, ct);
             }
             catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.TableName == "command_log" && attempt == 0)
             {
@@ -106,14 +106,15 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
     private sealed record Work(int Index, In Input, Source Source, Guid ItemId, decimal BaseQuantity, Guid Warehouse, Guid? Location, ReturnRef Ref);
 
     private async Task<CommandResult<FulfilmentResult>> PostCoreAsync(
-        TenantTransaction tx, Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, List<In> lines, byte[] fingerprint, CancellationToken ct)
+        TenantTransaction tx, Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, string? sourceRef, Guid? pairedReturnId, List<In> lines, byte[] fingerprint, CancellationToken ct)
     {
         var company = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, companyId, ct);
         if (company is null) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/company_id", ("company_id", companyId)));
         if (company.Status != "ACTIVE") return Reject(Error("COMPANY.NOT_ACTIVE", "P2", "/company_id", ("status", company.Status)));
         var errors = new List<CommandError>();
 
-        if (lines.Any(x => x.ConfirmationId is not null)) return await PostDropshipCoreAsync(tx, kind, tenantId, ctx, companyId, date, sourceRef, lines, fingerprint, ct);
+        if (lines.Any(x => x.ConfirmationId is not null)) return await PostDropshipCoreAsync(tx, kind, tenantId, ctx, companyId, date, sourceRef, pairedReturnId, lines, fingerprint, ct);
+        if (pairedReturnId is not null) return Reject(Error("SCHEMA.INVALID_VALUE", "P1", "/paired_return_id", ("reason", "only a return of dropship confirmations has a pair (11, 5.6)")));
 
         // the delivery or receipt lines that are returned
         var sources = new Dictionary<(Guid, int), Source>();

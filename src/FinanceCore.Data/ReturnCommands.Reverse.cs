@@ -94,7 +94,7 @@ public sealed partial class ReturnCommands
             await dr.ReadAsync(ct);
             bool isDropship = dr.GetBoolean(0); Guid? dropshipJournal = dr.IsDBNull(1) ? null : dr.GetGuid(1);
             await dr.CloseAsync();
-            if (isDropship) return await ReverseDropshipAsync(tx, kind, commandName, tenantId, ctx, req, fingerprint, party, dropshipJournal, date, ct);
+            if (isDropship) return await ReverseDropshipPairedAsync(tx, kind, commandName, tenantId, ctx, req, fingerprint, party, dropshipJournal, date, ct);
         }
 
         var original = new List<OriginalLine>();

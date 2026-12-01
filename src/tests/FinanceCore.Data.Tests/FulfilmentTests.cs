@@ -2928,4 +2928,58 @@ public class FulfilmentTests
         Assert.Equal(("OPEN", 840m, 1404m), (await ItemStatusAsync(s, sales.Value.JournalDocumentId!.Value), await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs)));
         await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
+
+    [Fact]
+    public async Task TheSalesReturnAndThePurchaseReturnOfADropshipConfirmationAreReversedTogetherFromEitherSide()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await DropshipFxSetupAsync(s);
+        var (_, so) = await DropshipOrdersAsync(s, 10, 30, 50);
+        var dropship = new DropshipCommands(t.App);
+        var confirmed = (await dropship.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!.Confirmations[0];
+        var returns = new ReturnCommands(t.App);
+        Task<CommandResult<FulfilmentResult>> SalesReturn(string key, decimal qty, Guid? pair = null) => returns.PostSalesReturnAsync(t.TenantId, Ctx(s, key, "sales.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", Guid.Empty, 0, qty, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)], PairedReturnId: pair));
+        Task<CommandResult<FulfilmentResult>> PurchaseReturn(string key, decimal qty, Guid? pair = null) => returns.PostPurchaseReturnAsync(t.TenantId, Ctx(s, key, "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", Guid.Empty, 0, qty, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)], PairedReturnId: pair));
+        async Task<string> StatusOf(Guid id, bool sales) => await t.ScalarAsync<string>($"select status from core.{(sales ? "sales" : "purchase")}_return where tenant_id = @t and return_id = '{id}'");
+
+        // the second return of the pair names the first; the pair returns the same quantity, and a return is in one pair only
+        var sales1 = await SalesReturn("sr1", 4);
+        Assert.True(sales1.Status == CommandStatus.Ok, Describe(sales1));
+        Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await PurchaseReturn("pr0", 3, sales1.Value!.DocumentId)));
+        Assert.Equal(["CONFIG.INVALID_REFERENCE"], Codes(await PurchaseReturn("pr00", 4, Guid.NewGuid())));
+        Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await returns.PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr000", "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", Guid.NewGuid(), 1, 1, "C62", "DAMAGED")], PairedReturnId: sales1.Value.DocumentId))));
+        var purchase1 = await PurchaseReturn("pr1", 4, sales1.Value.DocumentId);
+        Assert.True(purchase1.Status == CommandStatus.Ok, Describe(purchase1));
+        Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await PurchaseReturn("pr2", 4, sales1.Value.DocumentId)));
+        Assert.Equal((180m, -180m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.dropship_return_pair where tenant_id = @t"));
+
+        // the reversal from the purchase side needs both permissions and reverses both returns, the journal of the sales return included
+        var purchaseOnly = await returns.ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "x0", "purchase.return"), new(t.CompanyId, purchase1.Value!.DocumentId, "CORRECTION"));
+        Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(purchaseOnly));
+        var both = await returns.ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "x1", "purchase.return", "sales.return"), new(t.CompanyId, purchase1.Value.DocumentId, "CORRECTION"));
+        Assert.True(both.Status == CommandStatus.Ok, Describe(both));
+        Assert.Equal(("reversed", "reversed", 300m, -300m), (await StatusOf(sales1.Value.DocumentId, true), await StatusOf(purchase1.Value.DocumentId, false), await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        var replay = await returns.ReversePurchaseReturnAsync(t.TenantId, Ctx(s, "x1", "purchase.return", "sales.return"), new(t.CompanyId, purchase1.Value.DocumentId, "CORRECTION"));
+        Assert.True(replay.IdempotentReplay && replay.Value!.DocumentId == both.Value!.DocumentId, Describe(replay));
+        Assert.Equal(["ORDER.RETURN_ALREADY_REVERSED"], Codes(await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "x2", "sales.return", "purchase.return"), new(t.CompanyId, sales1.Value.DocumentId, "CORRECTION"))));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+
+        // a new pair is reversed from the sales side, a return without a pair is reversed alone
+        var sales2 = await SalesReturn("sr3", 2);
+        var purchase2 = await PurchaseReturn("pr3", 2, sales2.Value!.DocumentId);
+        Assert.Equal(CommandStatus.Ok, purchase2.Status);
+        var alone = await SalesReturn("sr4", 1);
+        Assert.Equal(CommandStatus.Ok, alone.Status);
+        var fromSales = await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "x3", "sales.return", "purchase.return"), new(t.CompanyId, sales2.Value.DocumentId, "CORRECTION"));
+        Assert.True(fromSales.Status == CommandStatus.Ok, Describe(fromSales));
+        Assert.Equal(("reversed", "reversed", "posted", 270m), (await StatusOf(sales2.Value.DocumentId, true), await StatusOf(purchase2.Value!.DocumentId, false), await StatusOf(alone.Value!.DocumentId, true), await BalanceAsync(s, s.Cogs)));
+        Assert.Equal(CommandStatus.Ok, (await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "x4", "sales.return"), new(t.CompanyId, alone.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal((300m, -300m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+    }
 }
