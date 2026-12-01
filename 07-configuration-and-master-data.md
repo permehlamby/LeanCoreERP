@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2ce Credit note by return of a dropship line (F-IMPL-125, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bq, 13.2cc, 13.2cd and 11, 7.3. No migration.
+
+1. **Built.** A credit note of kind RETURN credits an invoice line that matched a dropship confirmation by naming the sales return of that confirmation: the credit clears the share of the debit item of the return (Dr DROPSHIP_CLEARING) that the returned quantity gives, the difference to the credit is cost of goods sold (no stock). In a foreign currency the share is in the currency of the item at its book value and the rest is the realised exchange difference. The reversal of the credit note resets the clearing.
+2. **Choices.** The return named is the sales return (it holds the debit item); the purchase return of the dropship pair posts nothing and cannot be named. The credit is capped by the returned quantity of the return line and by the invoice line, as for receipts.
+3. **Not built.** The pair reversal of 5.6.
+
 ### 13.2cd Supplier invoice after the return of a dropship confirmation (F-IMPL-124, 2026-12-01)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bn, 13.2cb and 13.2cc. No migration.

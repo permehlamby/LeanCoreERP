@@ -2889,4 +2889,43 @@ public class FulfilmentTests
         Assert.Equal(["MATCH.QUANTITY_EXCEEDS_RECEIVED"], Codes(await Invoice("i4", "SI-4", 1, 30, 37.5m)));
         await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
+
+    [Fact]
+    public async Task ADropshipReturnIsCreditedByTheSupplierAndTheCreditClearsTheDebitItemOfTheSalesReturn()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await DropshipFxSetupAsync(s);
+        var pur = await PurchaseSetupAsync(s);
+        var (po, so) = await DropshipOrdersAsync(s, 10, 30, 50, "USD");
+        var dropship = new DropshipCommands(t.App);
+        var confirmed = (await dropship.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!.Confirmations[0];
+        var inv = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 400, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 32, 320, pur.Code, 80)]));
+        Assert.True(inv.Status == CommandStatus.Ok, Describe(inv));
+        Assert.Equal((2244m, 0m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+
+        // the customer returns 4: the invoice has cleared the credit item of the confirmation, so the debit item of the return (120 USD, 840 DKK) is open
+        var returns = new ReturnCommands(t.App);
+        var sales = await returns.PostSalesReturnAsync(t.TenantId, Ctx(s, "sr1", "sales.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", Guid.Empty, 0, 4, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+        Assert.True(sales.Status == CommandStatus.Ok, Describe(sales));
+        Assert.Equal(("OPEN", 1404m, 840m), (await ItemStatusAsync(s, sales.Value!.JournalDocumentId!.Value), await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+
+        // the supplier credits the 4 returned units at the invoice price: 128 USD net on 26.3. at 7.5 (960 DKK). The debit item clears with its share, the 8 USD price difference goes back to cost of goods sold at the book rate of the confirmation (56), the rest is exchange difference
+        var credit = await new PurchaseInvoiceCommands(t.App).PostCreditNoteAsync(t.TenantId, Ctx(s, "cr1", "purchase.invoice"),
+            new(t.CompanyId, inv.Value!.PurchaseInvoiceId, "RETURN", "CN-1", new DateOnly(2026, 3, 26), 160, "RETURN", [new PurchaseCreditLineInput("C1", 1, 128, 32, ReturnId: sales.Value.DocumentId, ReturnLineNo: 1, Quantity: 4)]));
+        Assert.True(credit.Status == CommandStatus.Ok, Describe(credit));
+        Assert.Equal(("CLEARED", 0m, 1348m), (await ItemStatusAsync(s, sales.Value.JournalDocumentId!.Value), await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs)));
+        Assert.Null(credit.Value!.StockDocumentId);
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+
+        // more than the returned quantity cannot be credited, and the credit is reversed: the debit item is open again
+        Assert.Equal(["ORDER.CREDIT_EXCEEDS_INVOICED"], Codes(await new PurchaseInvoiceCommands(t.App).PostCreditNoteAsync(t.TenantId, Ctx(s, "cr2", "purchase.invoice"),
+            new(t.CompanyId, inv.Value.PurchaseInvoiceId, "RETURN", "CN-2", new DateOnly(2026, 3, 26), 40, "RETURN", [new PurchaseCreditLineInput("C1", 1, 32, 8, ReturnId: sales.Value.DocumentId, ReturnLineNo: 1, Quantity: 1)]))));
+        var undone = await ReverseCredit(s, "rcr", credit.Value.CreditNoteId);
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal(("OPEN", 840m, 1404m), (await ItemStatusAsync(s, sales.Value.JournalDocumentId!.Value), await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs)));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+    }
 }

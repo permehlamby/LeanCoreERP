@@ -238,7 +238,7 @@ public sealed partial class PurchaseInvoiceCommands
             var w = new CreditWork(i, l, row, ol, stock, account.AccountId) { InvoiceId = lineInvoice, AdjustAmount = stock ? l.CreditAmountNet : 0m };
             if (isReturn)
             {
-                if (!stock || direct is not null || row.DropshipId is not null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/return_id", ("reason", "a return credit credits a line of an order receipt (a dropship line is credited by amount)"))); continue; }
+                if (!stock || direct is not null) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/return_id", ("reason", "a return credit credits a line of an order receipt or of a dropship confirmation"))); continue; }
                 CommandError? refused = await PlanReturnCreditAsync(tx, tenantId, companyId, lineInvoice, w, p, runningReturn, runningQuantity, costRead, lcScale, currency != company.LocalCurrency ? localScale : null, ct);
                 if (refused is not null) { errors.Add(refused); continue; }
             }
@@ -506,6 +506,31 @@ public sealed partial class PurchaseInvoiceCommands
         PurchaseCreditLineInput l = w.Input;
         Guid returnId = l.ReturnId!.Value; int returnLine = l.ReturnLineNo!.Value; decimal q = l.Quantity!.Value;
         decimal returnedQuantity; Guid orderId; int orderLine; Guid? warehouse, location, stockDocument; int? stockLine;
+        // a dropship line (13.2ce): the return is the sales return of the confirmation the invoice line matched, its debit item (Dr DROPSHIP_CLEARING) is the item that the credit clears; no stock
+        Guid? dropJournal = null; int? dropItemLine = null;
+        if (w.Row.DropshipId is { } dropConfirmation)
+        {
+            Guid? confirmationOfReturn;
+            await using (var cmd = tx.Command(
+                "select x.base_quantity, x.dropship_confirmation_id, h.journal_document_id from core.sales_return_line x join core.sales_return h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.return_id = x.return_id " +
+                "where x.tenant_id = @t and x.company_id = @c and x.return_id = @r and x.line_no = @n and h.status = 'posted' and h.reversal_of_return_id is null"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("r", returnId); cmd.Parameters.AddWithValue("n", returnLine);
+                await using var rd = await cmd.ExecuteReaderAsync(ct);
+                if (!await rd.ReadAsync(ct)) return Error("CONFIG.INVALID_REFERENCE", "P2", path + "/return_id", ("return_id", returnId), ("line_no", returnLine), ("reason", "a dropship credit names a sales return of the confirmation"));
+                returnedQuantity = rd.GetDecimal(0); confirmationOfReturn = rd.IsDBNull(1) ? null : rd.GetGuid(1); dropJournal = rd.IsDBNull(2) ? null : rd.GetGuid(2);
+            }
+            if (confirmationOfReturn != dropConfirmation || dropJournal is null) return Error("CONFIG.INVALID_REFERENCE", "P2", path + "/return_id", ("reason", "the return line is not of the confirmation of the invoice line"));
+            // the debit item of return line n is the n-th debit line of the return journal (the lines are a debit and a credit per return line)
+            await using (var cmd = tx.Command("select line_no from core.journal_line where tenant_id = @t and document_id = @d and amount_tc > 0 order by line_no offset @o limit 1"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("d", dropJournal.Value); cmd.Parameters.AddWithValue("o", returnLine - 1);
+                dropItemLine = await cmd.ExecuteScalarAsync(ct) as int?;
+            }
+            if (dropItemLine is null) return Error("CONFIG.INVALID_REFERENCE", "P2", path + "/return_id", ("reason", "the debit item of the return is not found"));
+            orderId = w.Row.OrderId; orderLine = w.Row.OrderLineNo; warehouse = null; location = null; stockDocument = null; stockLine = null;
+        }
+        else
         await using (var cmd = tx.Command(
             "select x.base_quantity, x.purchase_order_id, x.purchase_order_line_no, x.warehouse_id, x.location_id, h.stock_document_id, x.stock_document_line_no from core.purchase_return_line x join core.purchase_return h " +
             "on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.return_id = x.return_id where x.tenant_id = @t and x.company_id = @c and x.return_id = @r and x.line_no = @n and h.status = 'posted' and h.reversal_of_return_id is null"))
@@ -516,7 +541,7 @@ public sealed partial class PurchaseInvoiceCommands
             returnedQuantity = rd.GetDecimal(0); orderId = rd.GetGuid(1); orderLine = rd.GetInt32(2); warehouse = rd.IsDBNull(3) ? null : rd.GetGuid(3); location = rd.IsDBNull(4) ? null : rd.GetGuid(4);
             stockDocument = rd.IsDBNull(5) ? null : rd.GetGuid(5); stockLine = rd.IsDBNull(6) ? null : rd.GetInt32(6);
         }
-        if (orderId != w.Row.OrderId || orderLine != w.Row.OrderLineNo || stockDocument is null || stockLine is null || warehouse is null)
+        if (dropJournal is null && (orderId != w.Row.OrderId || orderLine != w.Row.OrderLineNo || stockDocument is null || stockLine is null || warehouse is null))
             return Error("CONFIG.INVALID_REFERENCE", "P2", path + "/return_id", ("reason", "the return line is of the order line of the invoice line"));
         // what is credited of the return line and of the invoice line, in quantity (an amount credit has none, the rows of a reversed credit note give it back)
         decimal creditedOfReturn, creditedOfInvoice;
@@ -538,8 +563,8 @@ public sealed partial class PurchaseInvoiceCommands
         if (q > capReturn) return Error("ORDER.CREDIT_EXCEEDS_INVOICED", "P4", path + "/quantity", ("quantity", q), ("cap", Math.Max(0m, capReturn)), ("cap_source", "RETURN_LINE"));
         if (q > capInvoice) return Error("ORDER.CREDIT_EXCEEDS_INVOICED", "P4", path + "/quantity", ("quantity", q), ("cap", Math.Max(0m, capInvoice)), ("cap_source", "INVOICE_LINE"));
         // the debit item of the return and the share that this credit clears
-        Guid journal = await StockJournalAsync(tx, tenantId, companyId, stockDocument.Value, ct);
-        int? itemLine = await FindGrIrItemAsync(tx, tenantId, companyId, new ReceiptLine(Guid.Empty, 0, 0m, null, stockDocument, stockLine, default), journal, ct);
+        Guid journal = dropJournal ?? await StockJournalAsync(tx, tenantId, companyId, stockDocument!.Value, ct);
+        int? itemLine = dropItemLine ?? await FindGrIrItemAsync(tx, tenantId, companyId, new ReceiptLine(Guid.Empty, 0, 0m, null, stockDocument, stockLine, default), journal, ct);
         Residual? residual = itemLine is null ? null : await ReadResidualAsync(tx, tenantId, companyId, journal, itemLine.Value, w.Line.ItemGroup, w.Line.Warehouse, w.Line.ItemId, false, ct);
         if (residual is null || residual.Account != w.Account) return Error("ORDER.GRIR_ITEM_INVALID", "P4", path + "/return_id", ("reason", "the GR/IR debit of the return is not open"));
         var (lineTc, lineLc, lineGc, lineRc) = await ReadLineAmountsAsync(tx, tenantId, companyId, journal, itemLine!.Value, ct);
