@@ -19,9 +19,9 @@ namespace FinanceCore.Data;
 public sealed partial class ReturnCommands
 {
     private sealed record DConf(
-        Guid Id, Guid OrderId, int OrderLineNo, Guid Item, decimal Base, decimal Value, Guid Party, string Status, bool IsMirror);
+        Guid Id, Guid OrderId, int OrderLineNo, Guid Item, decimal Base, decimal Value, Guid Party, string Status, bool IsMirror, string Currency, decimal ValueTc);
 
-    private sealed record DWork(int Index, In Input, DConf Conf, decimal BaseQty, decimal Value, Guid CogsAccount, Guid ClearingAccount);
+    private sealed record DWork(int Index, In Input, DConf Conf, decimal BaseQty, decimal Value, Guid CogsAccount, Guid ClearingAccount, decimal ValueTc = 0m);
 
     private static Dictionary<string, object?> DLineRow(Guid tenantId, Guid companyId, Guid documentId, int lineNo, DWork w, decimal sign) => new()
     {
@@ -51,12 +51,14 @@ public sealed partial class ReturnCommands
         {
             Guid id = lines[i].ConfirmationId!.Value;
             await using var cmd = tx.Command(
-                $"select {(kind.Sales ? "sales_order_id, sales_order_line_no, customer_partner_id" : "purchase_order_id, purchase_order_line_no, supplier_partner_id")}, item_id, base_quantity, value_lc, status, reversal_of_confirmation_id is not null " +
-                "from core.dropship_confirmation where tenant_id = @t and company_id = @c and dropship_confirmation_id = @i");
+                $"select {(kind.Sales ? "sales_order_id, sales_order_line_no, customer_partner_id" : "purchase_order_id, purchase_order_line_no, supplier_partner_id")}, item_id, base_quantity, value_lc, status, reversal_of_confirmation_id is not null, " +
+                "(select d.transaction_currency from core.journal_document d where d.tenant_id = x.tenant_id and d.document_id = x.journal_document_id), " +
+                "(select sum(l.amount_tc) from core.journal_line l where l.tenant_id = x.tenant_id and l.document_id = x.journal_document_id and l.amount_tc > 0) " +
+                "from core.dropship_confirmation x where x.tenant_id = @t and x.company_id = @c and x.dropship_confirmation_id = @i");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", id);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/dropship_confirmation_id", ("confirmation_id", id))); continue; }
-            var c = new DConf(id, r.GetGuid(0), r.GetInt32(1), r.GetGuid(3), r.GetDecimal(4), r.GetDecimal(5), r.GetGuid(2), r.GetString(6), r.GetBoolean(7));
+            var c = new DConf(id, r.GetGuid(0), r.GetInt32(1), r.GetGuid(3), r.GetDecimal(4), r.GetDecimal(5), r.GetGuid(2), r.GetString(6), r.GetBoolean(7), r.IsDBNull(8) ? "" : r.GetString(8).Trim(), r.IsDBNull(9) ? 0m : r.GetDecimal(9));
             if (c.Status != "posted" || c.IsMirror) errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/dropship_confirmation_id", ("reason", "a posted confirmation that is not a reversal")));
             else confs[id] = c;
         }
@@ -116,6 +118,15 @@ public sealed partial class ReturnCommands
             if (baseQty > returnable) { errors.Add(Error("ORDER.RETURN_EXCEEDS_DELIVERED", "P4", p + "/quantity", ("base_quantity", baseQty), ("returnable", returnable), ("returned", returned))); continue; }
             // the value is the share of the value of the confirmation, the return that completes it takes what is left (5.4)
             decimal value = returned + baseQty == c.Base ? c.Value - takenValue : Math.Round(c.Value * baseQty / c.Base, lcScale, MidpointRounding.AwayFromZero);
+            // a confirmation in a foreign currency (13.2cb): the journal of the return is in that currency, the transaction value is the cumulative share (the return that completes the confirmation takes the rest),
+            // the local value stays the book value of the confirmation
+            decimal valueTc = value;
+            if (c.Currency != "" && c.Currency != company.LocalCurrency)
+            {
+                int tcScale = await DropshipCommands.ScaleAsync(tx, c.Currency, ct);
+                decimal Cumulative(decimal quantity) => quantity == c.Base ? c.ValueTc : Math.Round(c.ValueTc * quantity / c.Base, tcScale, MidpointRounding.AwayFromZero);
+                valueTc = Cumulative(returned + baseQty) - Cumulative(returned);
+            }
             Guid cogs = Guid.Empty, clearing = Guid.Empty;
             if (kind.Sales)
             {
@@ -124,7 +135,7 @@ public sealed partial class ReturnCommands
                 if (a1 is null || a2 is null) { errors.Add(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", p, ("role_code", a1 is null ? "COGS" : "DROPSHIP_CLEARING"), ("item_id", c.Item))); continue; }
                 cogs = a1.AccountId; clearing = a2.AccountId;
             }
-            work.Add(new DWork(i, l, c, baseQty, value, cogs, clearing));
+            work.Add(new DWork(i, l, c, baseQty, value, cogs, clearing, valueTc));
         }
         if (errors.Count > 0) return CommandResult<FulfilmentResult>.Rejected(errors);
 
@@ -191,13 +202,21 @@ public sealed partial class ReturnCommands
         if (kind.Sales)
         {
             var journalLines = new List<RequestLine>();
+            var localAmounts = new Dictionary<string, decimal>();
+            // one currency per return (the lines of a return belong to one customer, but their confirmations may differ in currency)
+            var currencies = work.Select(w => w.Conf.Currency is "" ? company.LocalCurrency : w.Conf.Currency).Distinct().ToList();
+            if (currencies.Count != 1) return Reject(Error("SCHEMA.INVALID_VALUE", "P2", "/lines", ("reason", "the confirmations of one return are in one currency"), ("currencies", string.Join(",", currencies))));
+            string journalCurrency = currencies[0];
             foreach (DWork w in work)
             {
-                journalLines.Add(new RequestLine($"C{w.Index}", w.ClearingAccount, w.Value, OpenItem: new OpenItemRequest(null, date)));
-                journalLines.Add(new RequestLine($"G{w.Index}", w.CogsAccount, -w.Value));
+                journalLines.Add(new RequestLine($"C{w.Index}", w.ClearingAccount, w.ValueTc, OpenItem: new OpenItemRequest(null, date)));
+                journalLines.Add(new RequestLine($"G{w.Index}", w.CogsAccount, -w.ValueTc));
+                // the book value of the confirmation, whatever the rate of the return date
+                if (journalCurrency != company.LocalCurrency) { localAmounts[$"C{w.Index}"] = w.Value; localAmounts[$"G{w.Index}"] = -w.Value; }
             }
-            var journal = new PostJournalDocumentRequest(companyId, null, "DROPSHIP_COST", date, date, company.LocalCurrency, null, null, sourceRef, journalLines, null);
-            var embedding = new JournalDocumentPoster.PostEmbedding(kind.Command, "ORDER", null, null, WriteLog: false, Commit: false, async (t, posted, _) => await InsertAsync(t, posted.DocumentId), journalId, _ => BuildNodeAsync());
+            var journal = new PostJournalDocumentRequest(companyId, null, "DROPSHIP_COST", date, date, journalCurrency, null, null, sourceRef, journalLines, null);
+            var embedding = new JournalDocumentPoster.PostEmbedding(kind.Command, "ORDER", null, null, WriteLog: false, Commit: false, async (t, posted, _) => await InsertAsync(t, posted.DocumentId), journalId, _ => BuildNodeAsync(),
+                LocalAmounts: localAmounts.Count > 0 ? localAmounts : null);
             CommandContext journalCtx = ctx with { IdempotencyKey = (ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey) + "#J" };
             var postedJournal = await new JournalDocumentPoster(source).PostCoreAsync(tx, tenantId, journalCtx, journal, fingerprint, embedding, ct);
             if (postedJournal.Status != CommandStatus.Ok) return CommandResult<FulfilmentResult>.Rejected(postedJournal.Errors.ToList());

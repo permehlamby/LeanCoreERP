@@ -2769,4 +2769,47 @@ public class FulfilmentTests
         Assert.Equal((0m, 897.6m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs)));
         await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
+
+    [Fact]
+    public async Task ADropshipConfirmationInAForeignCurrencyIsReturnedAtItsBookValueAndTheReturnsAndTheConfirmationAreReversed()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await DropshipFxSetupAsync(s);
+        var (_, so) = await DropshipOrdersAsync(s, 10, 30, 50, "USD");
+        var dropship = new DropshipCommands(t.App);
+        var confirmed = (await dropship.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!.Confirmations[0];
+        Assert.Equal((2100m, -2100m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        var returns = new ReturnCommands(t.App);
+        Task<CommandResult<FulfilmentResult>> SalesReturn(string key, decimal qty) => returns.PostSalesReturnAsync(t.TenantId, Ctx(s, key, "sales.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", Guid.Empty, 0, qty, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+
+        // 4 of 10 returned on 26.3. at 7.5: 120 USD of the 300 USD, at the book value of the confirmation (840 DKK, not 900)
+        var r1 = await SalesReturn("sr1", 4);
+        Assert.True(r1.Status == CommandStatus.Ok, Describe(r1));
+        var journal = r1.Value!.JournalDocumentId!.Value;
+        Assert.Equal(("USD", 120m, 840m, 1260m, -1260m), (
+            await t.ScalarAsync<string>($"select transaction_currency from core.journal_document where tenant_id = @t and document_id = '{journal}'"),
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{journal}' and account_id = '{s.GrIr}'"),
+            await t.ScalarAsync<decimal>($"select amount_lc from core.journal_line where tenant_id = @t and document_id = '{journal}' and account_id = '{s.GrIr}'"),
+            await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal(840m, r1.Value.Lines[0].ValueLc ?? 0m);
+        Assert.Equal(0m, await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED'"));
+
+        // the return that completes the confirmation takes the rest in both currencies
+        var r2 = await SalesReturn("sr2", 6);
+        Assert.True(r2.Status == CommandStatus.Ok, Describe(r2));
+        Assert.Equal((1260m, 180m, 0m, -2100m + 2100m), (r2.Value!.Lines[0].ValueLc ?? 0m,
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{r2.Value.JournalDocumentId}' and account_id = '{s.GrIr}'"), await BalanceAsync(s, s.Cogs), 0m));
+        await VerifyChainsAsync(s, "LEDGER", "FULFILMENT");
+
+        // the returns are reversed at their own values, then the confirmation
+        Assert.Equal(CommandStatus.Ok, (await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs1", "sales.return"), new(t.CompanyId, r1.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal(CommandStatus.Ok, (await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs2", "sales.return"), new(t.CompanyId, r2.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal((2100m, -2100m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        var reversed = await dropship.ReverseAsync(t.TenantId, Ctx(s, "x1", "dropship.confirm"), new(t.CompanyId, confirmed.ConfirmationId, "CORRECTION"));
+        Assert.True(reversed.Status == CommandStatus.Ok, Describe(reversed));
+        Assert.Equal((0m, 0m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+    }
 }
