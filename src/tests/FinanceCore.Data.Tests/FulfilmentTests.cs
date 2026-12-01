@@ -2795,21 +2795,53 @@ public class FulfilmentTests
             await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
         Assert.Equal(840m, r1.Value.Lines[0].ValueLc ?? 0m);
         Assert.Equal(0m, await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED'"));
+        // the debit item of the return is cleared against the credit item of the confirmation in every currency (13.2cc): 1260 of the 2100 are left
+        Assert.Equal(("PARTIAL", "CLEARED", 1L), (await ItemStatusAsync(s, confirmed.JournalDocumentId), await ItemStatusAsync(s, journal),
+            await t.ScalarAsync<long>($"select count(*) from core.clearing where tenant_id = @t and matching_ref = '{journal}' and clearing_type = 'CLEAR' and document_id is null")));
 
         // the return that completes the confirmation takes the rest in both currencies
         var r2 = await SalesReturn("sr2", 6);
         Assert.True(r2.Status == CommandStatus.Ok, Describe(r2));
         Assert.Equal((1260m, 180m, 0m, -2100m + 2100m), (r2.Value!.Lines[0].ValueLc ?? 0m,
             await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{r2.Value.JournalDocumentId}' and account_id = '{s.GrIr}'"), await BalanceAsync(s, s.Cogs), 0m));
-        await VerifyChainsAsync(s, "LEDGER", "FULFILMENT");
+        Assert.Equal("CLEARED", await ItemStatusAsync(s, confirmed.JournalDocumentId));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
 
-        // the returns are reversed at their own values, then the confirmation
+        // the returns are reversed at their own values, then the confirmation: the reversal of a return resets its clearing first
         Assert.Equal(CommandStatus.Ok, (await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs1", "sales.return"), new(t.CompanyId, r1.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal("PARTIAL", await ItemStatusAsync(s, confirmed.JournalDocumentId));
         Assert.Equal(CommandStatus.Ok, (await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs2", "sales.return"), new(t.CompanyId, r2.Value.DocumentId, "CORRECTION"))).Status);
+        Assert.Equal("OPEN", await ItemStatusAsync(s, confirmed.JournalDocumentId));
         Assert.Equal((2100m, -2100m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
         var reversed = await dropship.ReverseAsync(t.TenantId, Ctx(s, "x1", "dropship.confirm"), new(t.CompanyId, confirmed.ConfirmationId, "CORRECTION"));
         Assert.True(reversed.Status == CommandStatus.Ok, Describe(reversed));
         Assert.Equal((0m, 0m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+    }
+
+    [Fact]
+    public async Task TheDebitItemOfADropshipReturnStaysOpenWhenTheSupplierInvoiceHasClearedTheConfirmation()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await DropshipFxSetupAsync(s);
+        var pur = await PurchaseSetupAsync(s);
+        var (po, so) = await DropshipOrdersAsync(s, 10, 30, 50);
+        var dropship = new DropshipCommands(t.App);
+        var confirmed = (await dropship.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!.Confirmations[0];
+        var inv = await PostPurchaseInvoice(s, "i1", "SI-1", 375, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 30, 300, pur.Code, 75));
+        Assert.True(inv.Status == CommandStatus.Ok, Describe(inv));
+        Assert.Equal("CLEARED", await ItemStatusAsync(s, confirmed.JournalDocumentId));
+
+        // the credit item is cleared by the invoice, so the debit item of the return waits for a credit note
+        var returns = new ReturnCommands(t.App);
+        var r1 = await returns.PostSalesReturnAsync(t.TenantId, Ctx(s, "sr1", "sales.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 26), [new("R1", Guid.Empty, 0, 4, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+        Assert.True(r1.Status == CommandStatus.Ok, Describe(r1));
+        Assert.Equal(("OPEN", 180m, 120m), (await ItemStatusAsync(s, r1.Value!.JournalDocumentId!.Value), await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        var back = await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "rs1", "sales.return"), new(t.CompanyId, r1.Value.DocumentId, "CORRECTION"));
+        Assert.True(back.Status == CommandStatus.Ok, Describe(back));
+        Assert.Equal((300m, 0m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
         await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
 }

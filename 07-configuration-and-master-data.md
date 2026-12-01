@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cc Clearing of the debit item of a dropship return (F-IMPL-123, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2br, 13.2cb and 03, 5.4. No migration.
+
+1. **Built.** The sales return of a dropship confirmation takes the transaction, local, group and reporting amounts as the cumulative share of the confirmation (the last return takes the rest). In the same transaction its debit item (Dr DROPSHIP_CLEARING) is cleared against the credit item of the confirmation, one clearing of method AUTO_MATCH per return line, when that item still holds the share in every currency. Otherwise (the supplier invoice has cleared it) the debit item stays open for a credit note. The reversal of the return resets the clearing before it mirrors the journal.
+2. **Choices.** The CLEARING head is locked before the FULFILMENT head. The purchase return posts no journal and clears nothing. The group and reporting amounts of a return in local currency are now the share of the confirmation, not those of the return date.
+3. **Not built.** A supplier invoice after a return stays `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT`; the credit note by return of a dropship line; the pair reversal of 5.6.
+
 ### 13.2cb Dropship lines in a foreign currency (F-IMPL-122, 2026-12-01)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2bk, 13.2bs, 13.2bt, 13.2bu and 13.2bx. No migration.

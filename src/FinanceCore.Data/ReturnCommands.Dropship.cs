@@ -19,9 +19,9 @@ namespace FinanceCore.Data;
 public sealed partial class ReturnCommands
 {
     private sealed record DConf(
-        Guid Id, Guid OrderId, int OrderLineNo, Guid Item, decimal Base, decimal Value, Guid Party, string Status, bool IsMirror, string Currency, decimal ValueTc);
+        Guid Id, Guid OrderId, int OrderLineNo, Guid Item, decimal Base, decimal Value, Guid Party, string Status, bool IsMirror, string Currency, decimal ValueTc, Guid? Journal = null, decimal ValueGc = 0m, decimal? ValueRc = null);
 
-    private sealed record DWork(int Index, In Input, DConf Conf, decimal BaseQty, decimal Value, Guid CogsAccount, Guid ClearingAccount, decimal ValueTc = 0m);
+    private sealed record DWork(int Index, In Input, DConf Conf, decimal BaseQty, decimal Value, Guid CogsAccount, Guid ClearingAccount, decimal ValueTc = 0m, decimal ValueGc = 0m, decimal? ValueRc = null);
 
     private static Dictionary<string, object?> DLineRow(Guid tenantId, Guid companyId, Guid documentId, int lineNo, DWork w, decimal sign) => new()
     {
@@ -53,12 +53,14 @@ public sealed partial class ReturnCommands
             await using var cmd = tx.Command(
                 $"select {(kind.Sales ? "sales_order_id, sales_order_line_no, customer_partner_id" : "purchase_order_id, purchase_order_line_no, supplier_partner_id")}, item_id, base_quantity, value_lc, status, reversal_of_confirmation_id is not null, " +
                 "(select d.transaction_currency from core.journal_document d where d.tenant_id = x.tenant_id and d.document_id = x.journal_document_id), " +
-                "(select sum(l.amount_tc) from core.journal_line l where l.tenant_id = x.tenant_id and l.document_id = x.journal_document_id and l.amount_tc > 0) " +
+                "(select sum(l.amount_tc) from core.journal_line l where l.tenant_id = x.tenant_id and l.document_id = x.journal_document_id and l.amount_tc > 0), x.journal_document_id, " +
+                "(select sum(l.amount_gc) from core.journal_line l where l.tenant_id = x.tenant_id and l.document_id = x.journal_document_id and l.amount_tc > 0), " +
+                "(select sum(l.amount_rc) from core.journal_line l where l.tenant_id = x.tenant_id and l.document_id = x.journal_document_id and l.amount_tc > 0) " +
                 "from core.dropship_confirmation x where x.tenant_id = @t and x.company_id = @c and x.dropship_confirmation_id = @i");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", id);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/dropship_confirmation_id", ("confirmation_id", id))); continue; }
-            var c = new DConf(id, r.GetGuid(0), r.GetInt32(1), r.GetGuid(3), r.GetDecimal(4), r.GetDecimal(5), r.GetGuid(2), r.GetString(6), r.GetBoolean(7), r.IsDBNull(8) ? "" : r.GetString(8).Trim(), r.IsDBNull(9) ? 0m : r.GetDecimal(9));
+            var c = new DConf(id, r.GetGuid(0), r.GetInt32(1), r.GetGuid(3), r.GetDecimal(4), r.GetDecimal(5), r.GetGuid(2), r.GetString(6), r.GetBoolean(7), r.IsDBNull(8) ? "" : r.GetString(8).Trim(), r.IsDBNull(9) ? 0m : r.GetDecimal(9), r.IsDBNull(10) ? null : r.GetGuid(10), r.IsDBNull(11) ? 0m : r.GetDecimal(11), r.IsDBNull(12) ? null : r.GetDecimal(12));
             if (c.Status != "posted" || c.IsMirror) errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/dropship_confirmation_id", ("reason", "a posted confirmation that is not a reversal")));
             else confs[id] = c;
         }
@@ -87,6 +89,9 @@ public sealed partial class ReturnCommands
             cmd.Parameters.AddWithValue("c", company.LocalCurrency);
             lcScale = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct) ?? 2, CultureInfo.InvariantCulture);
         }
+        string? groupCurrency = kind.Sales ? await ClearingPoster.ReadGroupCurrencyAsync(tx, tenantId, companyId, date, ct) : null;
+        int groupScale = groupCurrency is null ? 2 : await DropshipCommands.ScaleAsync(tx, groupCurrency, ct);
+        int reportingScale = company.ReportingCurrency is null ? 2 : await DropshipCommands.ScaleAsync(tx, company.ReportingCurrency, ct);
         var work = new List<DWork>();
         for (int i = 0; i < lines.Count; i++)
         {
@@ -127,6 +132,18 @@ public sealed partial class ReturnCommands
                 decimal Cumulative(decimal quantity) => quantity == c.Base ? c.ValueTc : Math.Round(c.ValueTc * quantity / c.Base, tcScale, MidpointRounding.AwayFromZero);
                 valueTc = Cumulative(returned + baseQty) - Cumulative(returned);
             }
+            // the group and reporting amounts are the cumulative share of those of the confirmation, so that the debit item of the return clears against its credit item in every currency
+            decimal valueGc = 0m; decimal? valueRc = null;
+            if (kind.Sales && groupCurrency is not null)
+            {
+                decimal CumG(decimal quantity) => quantity == c.Base ? c.ValueGc : Math.Round(c.ValueGc * quantity / c.Base, groupScale, MidpointRounding.AwayFromZero);
+                valueGc = CumG(returned + baseQty) - CumG(returned);
+                if (c.ValueRc is { } confirmationRc && company.ReportingCurrency is not null)
+                {
+                    decimal CumR(decimal quantity) => quantity == c.Base ? confirmationRc : Math.Round(confirmationRc * quantity / c.Base, reportingScale, MidpointRounding.AwayFromZero);
+                    valueRc = CumR(returned + baseQty) - CumR(returned);
+                }
+            }
             Guid cogs = Guid.Empty, clearing = Guid.Empty;
             if (kind.Sales)
             {
@@ -135,7 +152,7 @@ public sealed partial class ReturnCommands
                 if (a1 is null || a2 is null) { errors.Add(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", p, ("role_code", a1 is null ? "COGS" : "DROPSHIP_CLEARING"), ("item_id", c.Item))); continue; }
                 cogs = a1.AccountId; clearing = a2.AccountId;
             }
-            work.Add(new DWork(i, l, c, baseQty, value, cogs, clearing, valueTc));
+            work.Add(new DWork(i, l, c, baseQty, value, cogs, clearing, valueTc, valueGc, valueRc));
         }
         if (errors.Count > 0) return CommandResult<FulfilmentResult>.Rejected(errors);
 
@@ -164,8 +181,11 @@ public sealed partial class ReturnCommands
         long chainSeq = 0; byte[] prev = [], rowHash = [], lineDigest = [];
         var lineRows = work.Select((w, k) => DLineRow(tenantId, companyId, documentId, k + 1, w, 1m)).ToList();
 
+        (long Seq, byte[] Hash) clearingHead = (0, []);
         async Task<byte[]?> BuildNodeAsync()
         {
+            // lock order of 11, 9: the CLEARING head (the debit item of the return is cleared against the confirmation) before the FULFILMENT head
+            if (kind.Sales) { (long cs, byte[] ch, _) = await CommandSupport.LockOrCreateHeadAsync(tx, tenantId, companyId, ClearingHash2.ChainType, "", LedgerHash2.Genesis(tenantId, companyId, ClearingHash2.ChainType, ""), ct); clearingHead = (cs, ch); }
             (long seq, byte[] hash, _) = await CommandSupport.LockOrCreateHeadAsync(tx, tenantId, companyId, FulfilmentHash2.ChainType, "", LedgerHash2.Genesis(tenantId, companyId, FulfilmentHash2.ChainType, ""), ct);
             chainSeq = seq + 1; prev = hash;
             lineDigest = FulfilmentHash2.ReturnLineDigest(lineRows);
@@ -203,6 +223,7 @@ public sealed partial class ReturnCommands
         {
             var journalLines = new List<RequestLine>();
             var localAmounts = new Dictionary<string, decimal>();
+            var groupAmounts = new Dictionary<string, (decimal Gc, decimal? Rc)>();
             // one currency per return (the lines of a return belong to one customer, but their confirmations may differ in currency)
             var currencies = work.Select(w => w.Conf.Currency is "" ? company.LocalCurrency : w.Conf.Currency).Distinct().ToList();
             if (currencies.Count != 1) return Reject(Error("SCHEMA.INVALID_VALUE", "P2", "/lines", ("reason", "the confirmations of one return are in one currency"), ("currencies", string.Join(",", currencies))));
@@ -213,10 +234,11 @@ public sealed partial class ReturnCommands
                 journalLines.Add(new RequestLine($"G{w.Index}", w.CogsAccount, -w.ValueTc));
                 // the book value of the confirmation, whatever the rate of the return date
                 if (journalCurrency != company.LocalCurrency) { localAmounts[$"C{w.Index}"] = w.Value; localAmounts[$"G{w.Index}"] = -w.Value; }
+                if (groupCurrency is not null) { groupAmounts[$"C{w.Index}"] = (w.ValueGc, w.ValueRc); groupAmounts[$"G{w.Index}"] = (-w.ValueGc, -w.ValueRc); }
             }
             var journal = new PostJournalDocumentRequest(companyId, null, "DROPSHIP_COST", date, date, journalCurrency, null, null, sourceRef, journalLines, null);
-            var embedding = new JournalDocumentPoster.PostEmbedding(kind.Command, "ORDER", null, null, WriteLog: false, Commit: false, async (t, posted, _) => await InsertAsync(t, posted.DocumentId), journalId, _ => BuildNodeAsync(),
-                LocalAmounts: localAmounts.Count > 0 ? localAmounts : null);
+            var embedding = new JournalDocumentPoster.PostEmbedding(kind.Command, "ORDER", null, null, WriteLog: false, Commit: false, async (t, posted, _) => { await InsertAsync(t, posted.DocumentId); await ClearDropshipReturnAsync(t, tenantId, companyId, ctx, kind.Command, work, posted, date, clearingHead.Seq, clearingHead.Hash, ct); }, journalId, _ => BuildNodeAsync(),
+                LocalAmounts: localAmounts.Count > 0 ? localAmounts : null, GroupAmounts: groupAmounts.Count > 0 ? groupAmounts : null);
             CommandContext journalCtx = ctx with { IdempotencyKey = (ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey) + "#J" };
             var postedJournal = await new JournalDocumentPoster(source).PostCoreAsync(tx, tenantId, journalCtx, journal, fingerprint, embedding, ct);
             if (postedJournal.Status != CommandStatus.Ok) return CommandResult<FulfilmentResult>.Rejected(postedJournal.Errors.ToList());
@@ -232,6 +254,75 @@ public sealed partial class ReturnCommands
         result = result with { Lines = result.Lines.Select(l => l with { LineRef = work[l.LineNo - 1].Input.LineRef }).ToList() };
         await tx.CommitAsync(ct);   // the deferred checks: the chains, the journal, the outbox position
         return CommandResult<FulfilmentResult>.Ok(result, logId);
+    }
+
+    /// <summary>
+    /// The debit item of a sales return of a dropship confirmation (Dr DROPSHIP_CLEARING) is cleared against the credit item of the confirmation when that item still holds the share (13.2cc): one clearing of
+    /// method AUTO_MATCH per return line, the items net to zero in every currency because the return takes the transaction, local, group and reporting share of the confirmation. When the supplier invoice
+    /// has cleared the credit item already, the debit item stays open for a credit note.
+    /// </summary>
+    private static async Task ClearDropshipReturnAsync(
+        TenantTransaction t, Guid tenantId, Guid companyId, CommandContext ctx, string command, List<DWork> work, PostedDocument journal, DateOnly date, long headSeq, byte[] headHash, CancellationToken ct)
+    {
+        var debits = journal.Lines.Where(l => l.AmountTc > 0m).OrderBy(l => l.LineNo).ToList();
+        int number = 0;
+        for (int k = 0; k < work.Count; k++)
+        {
+            DWork w = work[k];
+            if (w.Conf.Journal is not { } confirmationJournal) continue;
+            PostedLine debit = debits[k];
+            // the credit item of the confirmation, locked: its amounts less the cleared amounts must hold the share in every currency
+            int line; decimal tc, lc, gc, cTc, cLc, cGc; decimal? rc, cRc;
+            await using (var cmd = t.Command(
+                "select l.line_no, l.amount_tc, l.amount_lc, l.amount_gc, l.amount_rc, oi.cleared_amount_tc, oi.cleared_amount_lc, oi.cleared_amount_gc, oi.cleared_amount_rc from core.journal_line_open_item oi " +
+                "join core.journal_line l on l.tenant_id = oi.tenant_id and l.company_id = oi.company_id and l.document_id = oi.document_id and l.line_no = oi.line_no " +
+                "where oi.tenant_id = @t and oi.company_id = @c and oi.document_id = @d and l.account_id = @a and l.amount_tc < 0 for update of oi"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", confirmationJournal); cmd.Parameters.AddWithValue("a", w.ClearingAccount);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (!await r.ReadAsync(ct)) continue;
+                line = r.GetInt32(0); tc = r.GetDecimal(1); lc = r.GetDecimal(2); gc = r.GetDecimal(3); rc = r.IsDBNull(4) ? null : r.GetDecimal(4);
+                cTc = r.GetDecimal(5); cLc = r.GetDecimal(6); cGc = r.GetDecimal(7); cRc = r.IsDBNull(8) ? null : r.GetDecimal(8);
+            }
+            // the credit amounts are negative and so are the cleared amounts of the item: what is left is the line amount less the cleared amount
+            if (-(tc - cTc) < debit.AmountTc || -(lc - cLc) < debit.AmountLc || -(gc - cGc) < debit.AmountGc || (rc is not null && debit.AmountRc is { } dr && -(rc.Value - (cRc ?? 0m)) < dr)) continue;
+            number++;
+            Guid clearingId = Guid.NewGuid();
+            DateTime at = Now();
+            long seq = headSeq + 1;
+            string baseKey = ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey;
+            CommandContext cctx = ctx with { IdempotencyKey = $"{baseKey}#K{number}" };
+            string matchingRef = journal.DocumentId.ToString("D");
+            var items = new List<(Guid Doc, int Line, decimal Tc, decimal Lc, decimal Gc, decimal? Rc)>
+            {
+                (journal.DocumentId, debit.LineNo, debit.AmountTc, debit.AmountLc, debit.AmountGc, debit.AmountRc),
+                (confirmationJournal, line, -debit.AmountTc, -debit.AmountLc, -debit.AmountGc, debit.AmountRc is null ? null : -debit.AmountRc)
+            };
+            var body = new Dictionary<string, object?>
+            {
+                ["clearing_id"] = clearingId, ["clearing_type"] = "CLEAR", ["clearing_date"] = date, ["fiscal_year"] = journal.FiscalYear, ["fiscal_period"] = journal.FiscalPeriod, ["cleared_at"] = at,
+                ["account_id"] = w.ClearingAccount, ["partner_id"] = null, ["document_id"] = null, ["reset_of_clearing_id"] = null, ["clearing_method"] = "AUTO_MATCH", ["matching_ref"] = matchingRef,
+                ["source_system"] = ctx.SourceSystem, ["idempotency_key"] = cctx.IdempotencyKey, ["command_name"] = command, ["cleared_by"] = ctx.Actor, ["correlation_id"] = ctx.CorrelationId
+            };
+            var itemRows = items.Select((i, n) => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
+            {
+                ["tenant_id"] = tenantId, ["company_id"] = companyId, ["clearing_id"] = clearingId, ["item_no"] = n + 1, ["clearing_date"] = date, ["open_item_document_id"] = i.Doc, ["open_item_line_no"] = i.Line,
+                ["currency_tc"] = journal.TransactionCurrency, ["cleared_amount_tc"] = i.Tc, ["cleared_amount_lc"] = i.Lc, ["cleared_amount_gc"] = i.Gc, ["cleared_amount_rc"] = i.Rc
+            }).ToList();
+            byte[] rowHash = ClearingHash2.RowHash(tenantId, companyId, seq, headHash, body, ClearingHash2.ItemsDigest(itemRows), null);
+            var synthetic = new PostClearingRequest(companyId, w.ClearingAccount, null, date, "AUTO_MATCH", matchingRef, null, []);
+            await ClearingPoster.InsertClearingAsync(t, tenantId, synthetic, cctx, clearingId, null, seq, journal.FiscalYear, journal.FiscalPeriod, at, headHash, rowHash, "CLEAR", null, command, ct);
+            for (int n = 0; n < items.Count; n++)
+                await ClearingPoster.InsertItemAsync(t, tenantId, synthetic, clearingId, n + 1, items[n].Doc, items[n].Line, journal.TransactionCurrency, items[n].Tc, items[n].Lc, items[n].Gc, items[n].Rc, ct);
+            await ClearingPoster.UpdateOpenItemAsync(t, tenantId, companyId, journal.DocumentId, debit.LineNo, clearingId, "CLEARED", debit.AmountTc, debit.AmountLc, debit.AmountGc, debit.AmountRc, ct);
+            decimal nTc = cTc - debit.AmountTc, nLc = cLc - debit.AmountLc, nGc = cGc - debit.AmountGc; decimal? nRc = rc is null ? null : (cRc ?? 0m) - (debit.AmountRc ?? 0m);
+            await ClearingPoster.UpdateOpenItemAsync(t, tenantId, companyId, confirmationJournal, line, clearingId, nTc == tc && nLc == lc ? "CLEARED" : "PARTIAL", nTc, nLc, nGc, nRc, ct);
+            await ClearingPoster.MoveHeadAsync(t, tenantId, companyId, ClearingHash2.ChainType, "", seq, rowHash, ClearingHash2.Version, ct);
+            await CommandSupport.WriteOutboxAsync(t, tenantId, companyId, ctx, "clearing.posted", "CLEARING", $"{companyId:D}/{clearingId:D}", "POSTED", at, isAudit: true,
+                JsonSerializer.Serialize(new Dictionary<string, object?> { ["chain_type"] = "CLEARING", ["scope"] = "", ["chain_seq"] = seq, ["row_hash"] = Canonical.FormatHex32(rowHash) }),
+                JsonSerializer.Serialize(new Dictionary<string, object?> { ["clearing_id"] = clearingId, ["partner_id"] = null, ["account_id"] = w.ClearingAccount, ["items"] = items.Count }), ct);
+            headSeq = seq; headHash = rowHash;
+        }
     }
 
     private static async Task InsertDropshipLinesAsync(TenantTransaction t, Kind kind, Guid tenantId, Guid companyId, Guid documentId, List<Dictionary<string, object?>> lineRows, CancellationToken ct)
@@ -390,7 +481,25 @@ public sealed partial class ReturnCommands
         if (journal is { } originalJournal)
         {
             var mode = new DocumentReverser.ReverseMode(commandName, "DROPSHIP_COST", "ORDER", (_, _, _) => Task.FromResult<CommandError?>(null),
-                async (t, mirrorJournal, token) => await AfterAsync(t, mirrorJournal, token), null, null, async (t, mirrorJournal) => await NodeAsync(t, mirrorJournal));
+                async (t, mirrorJournal, token) => await AfterAsync(t, mirrorJournal, token), null,
+                // the clearing of the debit item against the confirmation is reset first, under the CLEARING head (13.2cc)
+                async (t, original, rdate, fy, period, at2, seq, hash, token) =>
+                {
+                    var clearings = new List<Guid>();
+                    await using (var cmd = t.Command(
+                        "select distinct c.clearing_id from core.clearing_item ci join core.clearing c on c.tenant_id = ci.tenant_id and c.company_id = ci.company_id and c.clearing_id = ci.clearing_id " +
+                        "where ci.tenant_id = @t and ci.company_id = @c and ci.open_item_document_id = @d and c.clearing_type = 'CLEAR' and not exists (select 1 from core.clearing r where r.tenant_id = c.tenant_id and r.company_id = c.company_id and r.reset_of_clearing_id = c.clearing_id)"))
+                    {
+                        cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", originalJournal);
+                        await using var rd = await cmd.ExecuteReaderAsync(token);
+                        while (await rd.ReadAsync(token)) clearings.Add(rd.GetGuid(0));
+                    }
+                    int n = 0;
+                    foreach (Guid clearing in clearings.Order())
+                        (seq, hash) = await PurchaseInvoiceCommands.ResetClearingAsync(t, tenantId, companyId, ctx, clearing, originalId, commandName, ++n, rdate, fy, period, at2, seq, hash, token);
+                    return (seq, hash);
+                },
+                async (t, mirrorJournal) => await NodeAsync(t, mirrorJournal));
             CommandContext journalCtx = ctx with { IdempotencyKey = baseKey + "#J" };
             var reversed = await new DocumentReverser(source).ReverseCoreAsync(tx, tenantId, journalCtx, new ReverseDocumentRequest(originalJournal, date, req.ReasonCode, null), fingerprint, ct, mode, owned: false);
             if (reversed.Status != CommandStatus.Ok) return CommandResult<FulfilmentResult>.Rejected(reversed.Errors.ToList()) with { Status = reversed.Status };
