@@ -2844,4 +2844,49 @@ public class FulfilmentTests
         Assert.Equal((300m, 0m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
         await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
+
+    [Fact]
+    public async Task ASupplierInvoiceInAForeignCurrencyMatchesWhatIsLeftOfADropshipConfirmationAfterItsReturn()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await DropshipFxSetupAsync(s);
+        var pur = await PurchaseSetupAsync(s);
+        var (po, so) = await DropshipOrdersAsync(s, 10, 30, 50, "USD");
+        var dropship = new DropshipCommands(t.App);
+        var confirmed = (await dropship.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!.Confirmations[0];
+        var returns = new ReturnCommands(t.App);
+        var sales = await returns.PostSalesReturnAsync(t.TenantId, Ctx(s, "sr1", "sales.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 20), [new("R1", Guid.Empty, 0, 4, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+        Assert.True(sales.Status == CommandStatus.Ok, Describe(sales));
+        var purchase = await returns.PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr1", "purchase.return"),
+            new(t.CompanyId, new DateOnly(2026, 3, 20), [new("R1", Guid.Empty, 0, 4, "C62", "DAMAGED", DropshipConfirmationId: confirmed.ConfirmationId)]));
+        Assert.True(purchase.Status == CommandStatus.Ok, Describe(purchase));
+        Assert.Equal((1260m, -1260m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+
+        // only the 6 that stay can be invoiced: 6 at 32 USD on 25.3. at 7.3 is 1401.6 DKK against 1260; the 12 USD price difference is cost of goods sold at 7.3 (87.6), the 180 USD that moved from 7.0 to 7.3 are 54 DKK exchange difference
+        var purchases = new PurchaseInvoiceCommands(t.App);
+        Task<CommandResult<PurchaseInvoiceResult>> Invoice(string key, string number, decimal qty, decimal price, decimal gross) => purchases.PostAsync(t.TenantId, Ctx(s, key, "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, number, new DateOnly(2026, 3, 25), "USD", gross, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, qty, price, qty * price, pur.Code, qty * price / 4)]));
+        Assert.Equal(["MATCH.QUANTITY_EXCEEDS_RECEIVED"], Codes(await Invoice("i0", "SI-0", 7, 32, 280)));
+        var inv = await Invoice("i1", "SI-1", 6, 32, 240);
+        Assert.True(inv.Status == CommandStatus.Ok, Describe(inv));
+        Assert.Equal((0m, 1347.6m, 54m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs),
+            await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED'")));
+        Assert.Equal("CLEARED", await ItemStatusAsync(s, confirmed.JournalDocumentId));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+
+        // the invoice is reversed and the 6 are invoiced in two parts at the confirmed price: the first takes half of what is left of the item (90 USD, 630 DKK), the second the rest
+        var undone = await ReversePurchaseInvoice(s, "rv1", inv.Value!.PurchaseInvoiceId);
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((1260m, -1260m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        var a = await Invoice("i2", "SI-2", 3, 30, 112.5m);
+        Assert.True(a.Status == CommandStatus.Ok, Describe(a));
+        Assert.Equal(("PARTIAL", -630m), (await ItemStatusAsync(s, confirmed.JournalDocumentId), await BalanceAsync(s, s.GrIr)));
+        var b = await Invoice("i3", "SI-3", 3, 30, 112.5m);
+        Assert.True(b.Status == CommandStatus.Ok, Describe(b));
+        Assert.Equal(("CLEARED", 0m), (await ItemStatusAsync(s, confirmed.JournalDocumentId), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal(["MATCH.QUANTITY_EXCEEDS_RECEIVED"], Codes(await Invoice("i4", "SI-4", 1, 30, 37.5m)));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+    }
 }

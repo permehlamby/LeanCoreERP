@@ -257,7 +257,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             decimal returned = directReceipt is not null ? 0m : await SumAsync(tx,
                 "select coalesce(sum(x.base_quantity), 0) from core.purchase_return_line x join core.purchase_return h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.return_id = x.return_id " +
                 "where x.tenant_id = @t and x.company_id = @c and x.purchase_order_id = @o and x.purchase_order_line_no = @n and h.status = 'posted' and h.reversal_of_return_id is null", tenantId, companyId, key, ct);
-            if (stock && returned > 0m) { errors.Add(Error("LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT", "P2", p + "/purchase_order_line_no", ("line_no", l.PurchaseOrderLineNo), ("returned", returned))); continue; }
+            if (stock && !dropship && returned > 0m) { errors.Add(Error("LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT", "P2", p + "/purchase_order_line_no", ("line_no", l.PurchaseOrderLineNo), ("returned", returned))); continue; }
             decimal invoiced = (directReceipt is not null ? await InvoicedByReceiptLineAsync(tx, tenantId, companyId, directReceipt.ReceiptId, directReceipt.LineNo, true, ct) : await InvoicedAsync(tx, tenantId, companyId, key, ct)) + running.GetValueOrDefault(key);
             decimal open = PurchaseInvoiceRules.OpenToInvoice(mode, ol.BaseQuantity, ol.OverTolerancePct, received, returned, invoiced);
 
@@ -626,10 +626,18 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 running[key] = running.GetValueOrDefault(key) + k.BaseQuantity;
                 bool completes = before + running[key] >= k.Receipt!.BaseQuantity;
                 decimal ratio = k.BaseQuantity / k.Receipt.BaseQuantity;
-                decimal tc = completes ? item.Tc - so.Tc : Math.Round(item.Tc * ratio, 4, MidpointRounding.AwayFromZero);
-                decimal lc = completes ? item.Lc - so.Lc : Math.Round(item.Lc * ratio, 4, MidpointRounding.AwayFromZero);
-                decimal gc = completes ? item.Gc - so.Gc : Math.Round(item.Gc * ratio, gcScale, MidpointRounding.AwayFromZero);
-                decimal? rc = item.Rc is null ? null : completes ? item.Rc - so.Rc : Math.Round(item.Rc.Value * ratio, rcScale ?? 4, MidpointRounding.AwayFromZero);
+                // a dropship confirmation: its quantity is net of the sales returns, and the returns have cleared their share of the item already (13.2cd), so a part takes its share of what is left of the item
+                decimal baseTc = item.Tc, baseLc = item.Lc, baseGc = item.Gc; decimal? baseRc = item.Rc;
+                if (k.Dropship)
+                {
+                    decimal left = k.Receipt.BaseQuantity - before - (running[key] - k.BaseQuantity);
+                    ratio = left > 0m ? k.BaseQuantity / left : 1m;
+                    baseTc -= so.Tc; baseLc -= so.Lc; baseGc -= so.Gc; baseRc = item.Rc is null ? null : item.Rc - so.Rc;
+                }
+                decimal tc = completes ? item.Tc - so.Tc : Math.Round(baseTc * ratio, 4, MidpointRounding.AwayFromZero);
+                decimal lc = completes ? item.Lc - so.Lc : Math.Round(baseLc * ratio, 4, MidpointRounding.AwayFromZero);
+                decimal gc = completes ? item.Gc - so.Gc : Math.Round(baseGc * ratio, gcScale, MidpointRounding.AwayFromZero);
+                decimal? rc = item.Rc is null ? null : completes ? item.Rc - so.Rc : Math.Round(baseRc!.Value * ratio, rcScale ?? 4, MidpointRounding.AwayFromZero);
                 plan.Cleared[wanted[key]] = (so.Tc + tc, so.Lc + lc, so.Gc + gc, rc is null ? null : (so.Rc ?? 0m) + rc);
                 plan.Shares[k] = new Share(item, tc, lc, gc, rc);
             }
@@ -873,7 +881,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
     {
         var list = new List<ReceiptLine>();
         await using var cmd = tx.Command(
-            "select c.dropship_confirmation_id, c.base_quantity, c.value_lc, c.journal_document_id, c.confirmation_date, (select min(oi.line_no) from core.journal_line_open_item oi where oi.tenant_id = c.tenant_id " +
+            "select c.dropship_confirmation_id, c.base_quantity - coalesce((select sum(x.base_quantity) from core.sales_return_line x where x.tenant_id = c.tenant_id and x.company_id = c.company_id and x.dropship_confirmation_id = c.dropship_confirmation_id), 0), c.value_lc, c.journal_document_id, c.confirmation_date, (select min(oi.line_no) from core.journal_line_open_item oi where oi.tenant_id = c.tenant_id " +
             "and oi.company_id = c.company_id and oi.document_id = c.journal_document_id) from core.dropship_confirmation c where c.tenant_id = @t and c.company_id = @c and c.purchase_order_id = @o and c.purchase_order_line_no = @n " +
             "and c.status = 'posted' and c.reversal_of_confirmation_id is null order by c.chain_seq");
         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("o", orderId); cmd.Parameters.AddWithValue("n", lineNo);

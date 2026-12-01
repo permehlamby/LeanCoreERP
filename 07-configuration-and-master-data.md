@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cd Supplier invoice after the return of a dropship confirmation (F-IMPL-124, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2bn, 13.2cb and 13.2cc. No migration.
+
+1. **Built.** A dropship purchase line whose confirmation was returned can be invoiced for what is left: the quantity of a confirmation is its quantity less its sales returns (reversals count back), the quantity limit of the line is the confirmed less the purchase returns less the invoiced, and a part of a confirmation takes its share of what is left of the credit item after the return clearing (the part that completes it takes the rest, in every currency). The difference to the invoice value is cost of goods sold, a foreign currency adds the realised exchange difference as in 13.2cb.
+2. **Choices.** The sales return reduces the quantity of the confirmation, the purchase return reduces the quantity limit of the line; a return posted on one side only leaves the other limit unchanged (the invoice is then refused for want of quantity or leaves a residual that can be written off).
+3. **Not built.** The credit note by return of a dropship line and the pair reversal of 5.6. The stock lines of receipts keep `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT`.
+
 ### 13.2cc Clearing of the debit item of a dropship return (F-IMPL-123, 2026-12-01)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2br, 13.2cb and 03, 5.4. No migration.
