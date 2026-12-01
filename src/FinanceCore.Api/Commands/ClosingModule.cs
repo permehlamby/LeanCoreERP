@@ -17,5 +17,7 @@ public sealed class ClosingModule : ICommandModule
             (sp, t, c, r, ct) => sp.GetRequiredService<YearEndCommands>().CloseAsync(t, c, r, ct));
         catalog.Add<ReopenYearRequest, YearReopenResult>("year-end:reopen", YearEndCommands.ReopenPermission,
             (sp, t, c, r, ct) => sp.GetRequiredService<YearEndCommands>().ReopenAsync(t, c, r, ct));
+        catalog.Add<CreateAnchorsRequest, CreateAnchorsResult>(AnchorCommands.CommandName, AnchorCommands.Permission,
+            (sp, t, c, r, ct) => sp.GetRequiredService<AnchorCommands>().CreateAsync(t, c, r, ct));
     }
 }

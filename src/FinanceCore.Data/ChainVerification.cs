@@ -7,7 +7,7 @@ namespace FinanceCore.Data;
 /// <summary>
 /// chains:verify (06, 7.4, permission chain.verify): read-only, it writes no event, no run record and no command_log entry. It recomputes the chain with the
 /// verifier of the library and answers OK or the breaks with the first broken sequence number. A chain with breaks is a successful command: the breaks
-/// are the result. All six chain types are verified. A range (from_seq, to_seq) is answered from the whole recomputation and keeps the breaks inside the range.
+/// are the result. All six chain types are verified, with the stored anchors of the chain (AnchorChecks, F-IMPL-128). A range (from_seq, to_seq) is answered from the whole recomputation and keeps the breaks inside the range.
 /// </summary>
 public sealed class ChainVerification(NpgsqlDataSource source)
 {
@@ -65,8 +65,10 @@ public sealed class ChainVerification(NpgsqlDataSource source)
         };
         // a range (02, 9.6): the chain is recomputed from its start, so a break is found whatever the range, and the answer keeps what lies in the range. A break with no sequence
         // number belongs to the chain as a whole (the head, the count) and is kept only when the range runs to the end of the chain.
+        // the stored anchors of the chain against the recomputed chain (02, 9.5): a break of an anchor is a break of the chain, a PENDING anchor past its deadline is a warning
+        AnchorChecks.Result anchors = await AnchorChecks.CheckAsync(source, tenantId, req.CompanyId, req.ChainType, ledgerId?.ToString("D") ?? "", ct);
         long total = result.DocumentsChecked, checkedCount = total;
-        IEnumerable<VerificationProblem> problems = result.Problems;
+        IEnumerable<VerificationProblem> problems = result.Problems.Concat(anchors.Problems);
         if (req.FromSeq is not null || req.ToSeq is not null)
         {
             long from = req.FromSeq ?? 1, to = req.ToSeq ?? long.MaxValue;
@@ -77,7 +79,7 @@ public sealed class ChainVerification(NpgsqlDataSource source)
         long? first = breaks.Where(b => b.ChainSeq is not null).Select(b => b.ChainSeq).Min();
         // read-only: no command_log entry, so no id
         return new CommandResult<ChainVerificationResult>(CommandStatus.Ok,
-            new ChainVerificationResult(req.ChainType, ledgerId?.ToString("D") ?? "", breaks.Count == 0, checkedCount, first, breaks), [], [], false, null);
+            new ChainVerificationResult(req.ChainType, ledgerId?.ToString("D") ?? "", breaks.Count == 0, checkedCount, first, breaks, anchors.Warnings), [], [], false, null);
     }
 
     private static CommandError Invalid(string path, string reason) =>

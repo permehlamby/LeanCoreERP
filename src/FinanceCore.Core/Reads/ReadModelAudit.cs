@@ -77,7 +77,7 @@ public static class AuditViewTypes
         ["master.created"] = "MASTER_CREATE", ["master.changed"] = "MASTER_UPDATE", ["master.deactivated"] = "MASTER_DEACTIVATE", ["master.reactivated"] = "MASTER_REACTIVATE",
         ["partner.anonymised"] = "ANONYMISE", ["retention.applied"] = "ANONYMISATION_RUN", ["retention.extended"] = "RETENTION_EXTENDED", ["retention.recomputed"] = "RETENTION_RECOMPUTED",
         ["package.applied"] = "PACKAGE_APPLIED", ["config.version_created"] = "CONFIG_VERSION_CREATED", ["company.activated"] = "COMPANY_ACTIVATED",
-        ["anchor.created"] = "ANCHOR_CREATED",
+        ["anchor.created"] = "ANCHOR_CREATED", ["anchor.stamp_failed"] = "ANCHOR_STAMP_FAILED",
         ["stock.document_posted"] = "STOCK_POSTED", ["stock.document_reversed"] = "STOCK_REVERSED",
         ["migration.sealed"] = "MIGRATION_SEALED",
         ["dsr.received"] = "DSR_RECEIVED", ["dsr.decided"] = "DSR_DECIDED", ["partner.restricted"] = "PARTNER_RESTRICTED",

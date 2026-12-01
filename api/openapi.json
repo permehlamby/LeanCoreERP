@@ -12781,6 +12781,15 @@
             "items": {
               "$ref": "#/components/schemas/ChainBreak"
             }
+          },
+          "warnings": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ChainWarning"
+            }
           }
         },
         "required": [
@@ -12789,6 +12798,29 @@
           "ok",
           "checked",
           "breaks"
+        ]
+      },
+      "ChainWarning": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "chain_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail"
         ]
       },
       "ChangeOpenFieldsRequest": {
@@ -13468,6 +13500,13 @@
               "ACCOUNT_RULE.PARTNER_MISMATCH",
               "ACCOUNT_RULE.PARTNER_REQUIRED",
               "ACCOUNT_RULE.TAX_ACCOUNT_DIRECT_POSTING",
+              "ANCHOR.AHEAD_OF_CHAIN",
+              "ANCHOR.CHAIN_NOT_FOUND",
+              "ANCHOR.DIGEST_MISMATCH",
+              "ANCHOR.HASH_MISMATCH",
+              "ANCHOR.PENDING_OVERDUE",
+              "ANCHOR.TOKEN_DIGEST_MISMATCH",
+              "ANCHOR.TOKEN_INVALID",
               "API.COMMAND_NOT_FOUND",
               "API.RATE_LIMITED",
               "APP.INACTIVE",

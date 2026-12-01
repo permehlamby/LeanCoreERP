@@ -805,6 +805,23 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2ch The anchor check of chains:verify (F-IMPL-128, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2cg, 02, 9.5 and 06, 7.3. No migration.
+
+1. **Built.** `chains:verify` compares the stored anchors of the chain with the recomputed chain: digest, row hash at the anchored sequence, sequence not beyond the head, and for a STAMPED anchor a token that decodes as RFC 3161 and covers the digest. A mismatch is a break with the sequence of the anchor.
+2. **Built.** A PENDING anchor older than `anchor_pending_deadline` hours is the warning `ANCHOR.PENDING_OVERDUE` in `warnings` of the result. It never fails the chain (02, 9.5, A2).
+3. **Choices.** The signature and the certificate chain of the authority are not checked: the chain and its revocation data are to be stored with the token in object storage (20, 9), which does not exist yet. The break codes are slice codes, 02 and 06 name kinds only.
+
+### 13.2cg Anchor requests and the stamping job (F-IMPL-127, 2026-12-01)
+
+PROPOSED, written down so that spec and code agree. It builds on 02, 9.5 and 20, 9. Migration 0070.
+
+1. **Built.** `anchors:create` writes the anchor requests (PENDING) of a chain type, or of one ledger, under share locks on all heads of the company (`core.lock_all_heads_share`), with an `anchor.created` audit event per anchor and no external call. A head that already has an anchor at its sequence and hash gets none (reported as unchanged).
+2. **Built.** The job stamps PENDING anchors: the digest goes to the authority outside any transaction, and the token, `tsa_id` and `stamped_at` are stored once (PENDING to STAMPED, guard of 0029). A failure keeps the row PENDING and writes `anchor.stamp_failed`. The job role `cmd_anchor` may update only the S columns of `chain_anchor` and write outbox events.
+3. **Choices.** `anchor_ref` is null until object storage exists. One authority per run, as 20, 9 says. The RFC 3161 client checks the response against its own request (message imprint and nonce) before a token is stored. F-IMPL-13 (the lock function for chain heads) was built in 0029.
+4. **Open.** The scheduler (daily `anchors:create` per company and the job), the PENDING deadline warning and the anchor check in `chains:verify` (06, 7.3), retry backoff, storage of the certificate chain with the token.
+
 ### 13.2cf The dropship pair of returns (F-IMPL-126, 2026-12-01)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2br, 13.2cc, 13.2ce and 11, 5.4 and 5.6. **Migration 0069** (the table `dropship_return_pair`), to be applied by the owner.

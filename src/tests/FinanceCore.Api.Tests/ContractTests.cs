@@ -328,7 +328,9 @@ public class ContractTests
         "API.COMMAND_NOT_FOUND", "API.RATE_LIMITED", "AUTH.CLIENT_CERTIFICATE_MISMATCH", "AUTH.CLIENT_CERTIFICATE_REQUIRED", "AUTH.TENANT_MISMATCH", "AUTH.TENANT_MISSING", "AUTH.TOKEN_INVALID",
         "CHAIN.DOCUMENT_WITHOUT_LINES", "NUMBER.GAP", "SYSTEM.FISCAL_YEAR_MISSING",
         "EVENT.ACK_NOT_FORWARD", "EVENT.REWIND_NOT_BACKWARD",   // 15, 5.3 says "only forward" and "backward" without naming a code (F-IMPL-42)
-        "MIGRATION.ROLLBACK_FAILED",                             // 13, 7 has no code for a document of a rollback that does not reverse (F-IMPL-46)
+        "ANCHOR.CHAIN_NOT_FOUND",                                // 06, 7.3 has no code for anchors:create of a chain type or ledger without a chain head (F-IMPL-127)
+        "ANCHOR.AHEAD_OF_CHAIN", "ANCHOR.DIGEST_MISMATCH", "ANCHOR.HASH_MISMATCH", "ANCHOR.PENDING_OVERDUE", "ANCHOR.TOKEN_DIGEST_MISMATCH", "ANCHOR.TOKEN_INVALID",   // 02, 9.5 and 06, 7.3 name the kinds (digest mismatch) and the warning, not codes (F-IMPL-128)
+        "MIGRATION.ROLLBACK_FAILED",                            // 13, 7 has no code for a document of a rollback that does not reverse (F-IMPL-46)
         "ORDER.ORDER_NOT_OPEN", "ORDER.LINE_NOT_OPEN",           // 11, 4.4 says an order and a line are changed only while open, without naming a code (F-IMPL-49)
         "ORDER.QUANTITY_BELOW_PROGRESS", "ORDER.LINE_HAS_PROGRESS",   // 11, 4.4 limits a quantity, a warehouse and a cancel by progress without naming codes (F-IMPL-51)
         "ORDER.RECEIPT_RETURNED",   // 11, 6.3 names ORDER.DELIVERY_RETURNED for a delivery; the same rule for a receipt has no code (F-IMPL-53)
