@@ -86,7 +86,7 @@ public sealed partial class DropshipCommands(NpgsqlDataSource source)
 
     private sealed record Plan(
         int Index, DropshipConfirmationLineInput Input, Guid ItemId, decimal BaseQuantity, Guid SalesOrderId, int SalesLine, Guid PurchaseOrderId, int PurchaseLine, Guid Customer, Guid Supplier,
-        decimal Value, decimal UnitPrice, Guid Cogs, Guid Clearing);
+        decimal Value, decimal UnitPrice, Guid Cogs, Guid Clearing, string Currency, decimal ValueTc);
 
     private async Task<CommandResult<DropshipConfirmationResult>> PostCoreAsync(
         TenantTransaction tx, Guid tenantId, CommandContext ctx, PostDropshipConfirmationRequest req, byte[] fingerprint, CancellationToken ct)
@@ -141,7 +141,6 @@ public sealed partial class DropshipCommands(NpgsqlDataSource source)
             if (!links.TryGetValue((l.SalesOrderId, l.SalesOrderLineNo), out var link)) { errors.Add(Error("ORDER.DROPSHIP_LINE_NOT_LINKED", "P2", p + "/sales_order_line_no", ("line_no", l.SalesOrderLineNo))); continue; }
             if (!purchaseOrders.TryGetValue(link.Order, out var po)) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/sales_order_line_no", ("purchase_order_id", link.Order))); continue; }
             if (po.Status != "OPEN") { errors.Add(Error("ORDER.ORDER_NOT_OPEN", "P2", p + "/sales_order_line_no", ("status", po.Status), ("purchase_order_id", link.Order))); continue; }
-            if (po.Currency != company.LocalCurrency) { errors.Add(Error("LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT", "P2", p + "/sales_order_line_no", ("currency", po.Currency))); continue; }
             JsonElement? sl = await ReadLineAsync(tx, "sales_order_line", "sales_order_id", tenantId, companyId, l.SalesOrderId, l.SalesOrderLineNo, ct);
             JsonElement? pl = await ReadLineAsync(tx, "purchase_order_line", "purchase_order_id", tenantId, companyId, link.Order, link.Line, ct);
             if (sl is not { } salesLine || pl is not { } purchaseLine) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", p + "/sales_order_line_no", ("line_no", l.SalesOrderLineNo))); continue; }
@@ -177,12 +176,22 @@ public sealed partial class DropshipCommands(NpgsqlDataSource source)
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("p", partner);
                 if (await cmd.ExecuteScalarAsync(ct) as string == "RESTRICTED") { errors.Add(Error("MASTER.PARTNER_RESTRICTED", "P2", p + "/sales_order_id", ("partner_id", partner))); goto next; }
             }
-            decimal value = FulfilmentRules.ReceiptValue(Num(purchaseLine, "net_amount"), Num(purchaseLine, "base_quantity"), baseQty, lcScale);
+            // the purchase value in the order currency (the DROPSHIP_COST journal is in it, 13.2cb); in a foreign currency the local value is that at the rate of the confirmation date
+            decimal valueTc = FulfilmentRules.ReceiptValue(Num(purchaseLine, "net_amount"), Num(purchaseLine, "base_quantity"), baseQty, await ScaleAsync(tx, po.Currency, ct));
+            decimal value = valueTc;
+            if (po.Currency != company.LocalCurrency)
+            {
+                var rateErrors = new List<CommandError>();
+                decimal rate = (await JournalDocumentPoster.LookupRateAsync(tx, tenantId, po.Currency, company.LocalCurrency, date, await JournalDocumentPoster.ReadFallbackDaysAsync(tx, tenantId, ct),
+                    await JournalDocumentPoster.ReadPivotAsync(tx, tenantId, ct), [], [], rateErrors, "local", ct)).Value;
+                if (rateErrors.Count > 0) { errors.Add(rateErrors[0] with { Path = p }); continue; }
+                value = PostingRules.Round(valueTc * rate, lcScale);
+            }
             var cogs = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, "COGS", itemGroup, null, null, itemId, date, ct);
             if (cogs is null) { errors.Add(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", p, ("role_code", "COGS"), ("item_id", itemId))); continue; }
             var clearing = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, "DROPSHIP_CLEARING", itemGroup, null, null, itemId, date, ct);
             if (clearing is null) { errors.Add(Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", p, ("role_code", "DROPSHIP_CLEARING"), ("item_id", itemId))); continue; }
-            plans.Add(new Plan(i, l, itemId, baseQty, l.SalesOrderId, l.SalesOrderLineNo, link.Order, link.Line, so.Customer, po.Supplier, value, Math.Round(Num(purchaseLine, "unit_price"), 4), cogs.AccountId, clearing.AccountId));
+            plans.Add(new Plan(i, l, itemId, baseQty, l.SalesOrderId, l.SalesOrderLineNo, link.Order, link.Line, so.Customer, po.Supplier, value, Math.Round(Num(purchaseLine, "unit_price"), 4), cogs.AccountId, clearing.AccountId, po.Currency, valueTc));
         next:;
         }
         if (errors.Count > 0) return CommandResult<DropshipConfirmationResult>.Rejected(errors);
@@ -231,10 +240,10 @@ public sealed partial class DropshipCommands(NpgsqlDataSource source)
 
             var journalLines = new List<RequestLine>
             {
-                new("COGS", plan.Cogs, plan.Value),
-                new("CLEARING", plan.Clearing, -plan.Value, OpenItem: new OpenItemRequest(null, date))
+                new("COGS", plan.Cogs, plan.ValueTc),
+                new("CLEARING", plan.Clearing, -plan.ValueTc, OpenItem: new OpenItemRequest(null, date))
             };
-            var journal = new PostJournalDocumentRequest(companyId, null, "DROPSHIP_COST", date, date, company.LocalCurrency, null, null, req.SourceDocumentRef, journalLines, null);
+            var journal = new PostJournalDocumentRequest(companyId, null, "DROPSHIP_COST", date, date, plan.Currency, null, null, req.SourceDocumentRef, journalLines, null);
             async Task AfterAsync(TenantTransaction t, PostedDocument posted, JournalDocumentPoster.EmbeddedFacts facts)
             {
                 await InsertAsync(t, tenantId, companyId, confirmationId, number, series.SeriesId, fiscalYear, sequenceNo, date, plan, plan.Input.Quantity, plan.BaseQuantity, plan.Value, req.SupplierShipmentReference, req.CarrierReference,
@@ -261,6 +270,13 @@ public sealed partial class DropshipCommands(NpgsqlDataSource source)
         var loaded = await LoadAsync(tx, tenantId, companyId, ctx.IdempotencyKey, req.Lines, ct);
         await tx.CommitAsync(ct);   // the deferred checks: the chains, the journal documents, the outbox position
         return CommandResult<DropshipConfirmationResult>.Ok(loaded, logId);
+    }
+
+    internal static async Task<int> ScaleAsync(TenantTransaction tx, string currency, CancellationToken ct)
+    {
+        await using var cmd = tx.Command("select minor_units from platform.ref_currency where currency_code = @c");
+        cmd.Parameters.AddWithValue("c", currency);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct) ?? 2, CultureInfo.InvariantCulture);
     }
 
     private static decimal Num(JsonElement row, string name) => row.GetProperty(name).GetDecimal();

@@ -166,7 +166,7 @@ public sealed partial class DropshipCommands
         DateTime at = Now();
         string baseKey = ctx.IdempotencyKey.Length > 90 ? ctx.IdempotencyKey[..90] : ctx.IdempotencyKey;
         CommandContext rowCtx = ctx with { IdempotencyKey = $"{baseKey}#D1" };
-        var plan = new Plan(0, new DropshipConfirmationLineInput("", salesOrder, salesLine, -quantity, unit), item, -baseQuantity, salesOrder, salesLine, purchaseOrder, purchaseLine, customer, supplier, -value, 0m, Guid.Empty, Guid.Empty);
+        var plan = new Plan(0, new DropshipConfirmationLineInput("", salesOrder, salesLine, -quantity, unit), item, -baseQuantity, salesOrder, salesLine, purchaseOrder, purchaseLine, customer, supplier, -value, 0m, Guid.Empty, Guid.Empty, "", 0m);
         // the unit price of the line is that of the original node: read from the purchase line as at posting
         decimal unitPrice = 0m;
         await using (var cmd = tx.Command("select unit_price from core.purchase_order_line where tenant_id = @t and company_id = @c and purchase_order_id = @o and line_no = @n"))

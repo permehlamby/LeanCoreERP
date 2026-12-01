@@ -265,8 +265,8 @@ public sealed partial class PurchaseInvoiceCommands
             {
                 // a stock line in a foreign currency (10, 4.2): stock and cost of goods sold are taken out at the book value of the receipt, the rate it was valued at, whatever the rate of the credit.
                 // The rest of the credit, at the rate of its date, is the exchange difference of the document (02, 5.2)
-                if (row.DropshipId is not null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "a dropship line in a foreign currency"))); continue; }
-                decimal? bookRate = await ReceiptBookRateAsync(tx, tenantId, companyId, direct, row, currency, ct);
+                // a dropship line: the book value is that of the confirmation (its journal in the order currency), 13.2cb
+                decimal? bookRate = row.DropshipId is { } confirmation ? await DropshipBookRateAsync(tx, tenantId, companyId, confirmation, currency, ct) : await ReceiptBookRateAsync(tx, tenantId, companyId, direct, row, currency, ct);
                 if (bookRate is null) { errors.Add(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", p, ("currency", currency), ("reason", "the receipt of the line is not valued in the currency of the credit"))); continue; }
                 w.OnHandLc = PostingRules.Round(w.OnHand * bookRate.Value, localScale);
                 w.ConsumedLc = PostingRules.Round(w.Consumed * bookRate.Value, localScale);
@@ -583,6 +583,19 @@ public sealed partial class PurchaseInvoiceCommands
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct) || r.IsDBNull(1) || r.IsDBNull(2) || r.GetString(2).Trim() != currency || r.GetDecimal(1) == 0m) return null;
         return r.GetDecimal(0) / r.GetDecimal(1);
+    }
+
+    /// <summary>The rate a dropship confirmation was valued at: its local value over the transaction amount of the COGS line of its journal. Null when the journal is in another currency.</summary>
+    internal static async Task<decimal?> DropshipBookRateAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid confirmationId, string currency, CancellationToken ct)
+    {
+        await using var cmd = tx.Command(
+            "select c.value_lc, d.transaction_currency, (select sum(l.amount_tc) from core.journal_line l where l.tenant_id = c.tenant_id and l.document_id = c.journal_document_id and l.amount_tc > 0) " +
+            "from core.dropship_confirmation c join core.journal_document d on d.tenant_id = c.tenant_id and d.document_id = c.journal_document_id " +
+            "where c.tenant_id = @t and c.company_id = @c and c.dropship_confirmation_id = @i");
+        cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", confirmationId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.GetString(1).Trim() != currency || r.IsDBNull(2) || r.GetDecimal(2) == 0m) return null;
+        return r.GetDecimal(0) / r.GetDecimal(2);
     }
 
     /// <summary>Where the stock of a receipt line is: the warehouse and location of its movement.</summary>

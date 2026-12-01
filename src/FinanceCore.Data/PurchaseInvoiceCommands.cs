@@ -334,10 +334,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             work.Add(new Work(i, l, ol, mode, links, account.AccountId, stock));
         }
         if (errors.Count > 0) return CommandResult<PurchaseInvoiceResult>.Rejected(errors);
-        // 7.2, A2: an invoice is in the order currency and the rate of the invoice date applies through the pipeline. A stock line that waits for its receipt or a dropship line needs the stock valuation in a foreign
-        // currency (10, 4.2: the receipt and the GR/IR item in the transaction currency, the realised difference at the clearing), which is not built.
-        if (currency != company.LocalCurrency && (work.Any(w => w.Stock && w.Links.Any(k => k.Dropship))))
-            return Reject(Error("LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT", "P2", "/currency", ("currency", currency), ("local_currency", company.LocalCurrency), ("reason", "a dropship line in a foreign currency")));
+        // 7.2, A2: an invoice is in the order currency and the rate of the invoice date applies through the pipeline; a dropship line in a foreign currency matches the DROPSHIP_CLEARING item of its confirmation (13.2cb).
 
         // the receipt value R of every link, from the GR/IR items as they stand now (read again under the locks, in the callbacks below), and the difference to the invoice value (7.2)
         var plan = new MatchPlan();

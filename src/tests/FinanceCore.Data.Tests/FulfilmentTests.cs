@@ -996,11 +996,11 @@ public class FulfilmentTests
         }
     }
 
-    private static async Task<(OrderResult Purchase, OrderResult Sales)> DropshipOrdersAsync(S s, decimal qty, decimal cost, decimal price)
+    private static async Task<(OrderResult Purchase, OrderResult Sales)> DropshipOrdersAsync(S s, decimal qty, decimal cost, decimal price, string currency = "DKK")
     {
         var t = s.T;
         var purchase = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "dpo", "purchase.order"), new(
-            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "DKK"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DK")),
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", currency), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DK")),
             [D(("item_id", s.Item), ("quantity", qty), ("unit_code", "C62"), ("unit_price", cost), ("destination_country", "DK"))]));
         Assert.True(purchase.Status == CommandStatus.Ok, Describe(purchase));
         var sales = await s.Orders.CreateAsync(OrderKind.Sales, t.TenantId, Ctx(s, "dso", "sales.order"), new(
@@ -2683,5 +2683,90 @@ public class FulfilmentTests
         Assert.Equal(["READ.NOT_FOUND"], Codes(await List("purchase-invoices", new(Guid.NewGuid()))));
         Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(await List("purchase-invoices", new(t.CompanyId), "purchase.invoice")));
         Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(await Get("purchase-invoices", invoiceId, null, "purchase.invoice")));
+    }
+
+    private static async Task DropshipFxSetupAsync(S s)
+    {
+        var t = s.T;
+        await t.ExecuteAsync("""
+            insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by)
+              select @t, @c, m.ty, (select series_id from core.number_series where tenant_id = @t and series_code = m.sc), date '2026-01-01', 'test'
+                from (values ('DROPSHIP_CONFIRMATION', 'FUL'), ('DROPSHIP_COST', 'STJ')) m(ty, sc)
+            """);
+        await t.ExecuteAsync(
+            "insert into core.number_series (tenant_id, company_id, series_id, series_code, prefix, include_fiscal_year, separator, number_length, is_legal) values (@t, @c, @s, 'GL-CLR', 'CL', true, '-', 6, true); " +
+            "insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) values (@t, @c, 'CLEARING', @s, date '2026-01-01', 'test'); " +
+            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s, 2026, 0); " +
+            "insert into core.number_series (tenant_id, company_id, series_id, series_code, prefix, include_fiscal_year, separator, number_length, is_legal) values (@t, @c, @s2, 'GL-CLRR', 'CR', true, '-', 6, true); " +
+            "insert into core.number_series_assignment (tenant_id, company_id, document_type, series_id, effective_from, created_by) values (@t, @c, 'CLEARING_RESET', @s2, date '2026-01-01', 'test'); " +
+            "insert into core.number_range_counter (tenant_id, company_id, series_id, fiscal_year, last_number) values (@t, @c, @s2, 2026, 0)", ("s", Guid.NewGuid()), ("s2", Guid.NewGuid()));
+        // USD to EUR is USD to DKK times 0.134, so that the amounts of a clearing agree in every currency
+        foreach (var (date, dkk) in new[] { ("2026-03-12", 7.0m), ("2026-03-20", 7.2m), ("2026-03-25", 7.3m), ("2026-03-26", 7.5m) })
+            await t.ExecuteAsync($"insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) values (@t, 'SPOT', 'USD', 'DKK', date '{date}', {dkk.ToString(System.Globalization.CultureInfo.InvariantCulture)}), " +
+                $"(@t, 'SPOT', 'USD', 'EUR', date '{date}', {(dkk * 0.134m).ToString(System.Globalization.CultureInfo.InvariantCulture)})");
+    }
+
+    private static async Task VerifyChainsAsync(S s, params string[] chains)
+    {
+        foreach (string chain in chains)
+        {
+            var verify = await new ChainVerification(s.T.App).VerifyAsync(s.T.TenantId, s.T.Context("v" + chain + Guid.NewGuid().ToString("N")[..4], "chain.verify"), new(s.T.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify) + string.Join(";", verify.Value?.Breaks.Select(b => b.Code + b.Detail) ?? []));
+        }
+    }
+
+    [Fact]
+    public async Task ADropshipConfirmationInAForeignCurrencyIsInvoicedAtTheInvoiceRateAndCreditedAtTheBookRate()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await DropshipFxSetupAsync(s);
+        var pur = await PurchaseSetupAsync(s);
+        var (po, so) = await DropshipOrdersAsync(s, 10, 30, 50, "USD");
+        var commands = new DropshipCommands(t.App);
+
+        // 4 of 10 at 30 USD = 120 USD, 840 DKK at 7.0: the journal is in USD, the clearing item in USD
+        var c1 = await commands.PostAsync(t.TenantId, Ctx(s, "c1", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 4, "C62")]));
+        Assert.True(c1.Status == CommandStatus.Ok, Describe(c1));
+        var conf = c1.Value!.Confirmations[0];
+        Assert.Equal((840m, 840m, -840m), (conf.ValueLc, await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
+        Assert.Equal(("USD", 120m, -120m), (
+            await t.ScalarAsync<string>($"select transaction_currency from core.journal_document where tenant_id = @t and document_id = '{conf.JournalDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{conf.JournalDocumentId}' and account_id = '{s.Cogs}'"),
+            await t.ScalarAsync<decimal>($"select amount_tc from core.journal_line where tenant_id = @t and document_id = '{conf.JournalDocumentId}' and account_id = '{s.GrIr}'")));
+        Assert.Equal(["RATE.RATE_NOT_FOUND"], Codes(await commands.PostAsync(t.TenantId, Ctx(s, "c0", "dropship.confirm"), new(t.CompanyId, new DateOnly(2026, 2, 1), [new("D1", so.OrderId, 1, 1, "C62")]))));
+        await VerifyChainsAsync(s, "LEDGER", "FULFILMENT");
+
+        // the supplier invoice of 4 at 32 USD on 20.3. at 7.2: 128 USD = 921.6 DKK against the confirmation at 840. The 8 USD price difference is cost of goods sold at 7.2 (57.6),
+        // the 24 DKK that the 120 USD moved between 7.0 and 7.2 is the realised exchange difference
+        var inv = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i1", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-1", new DateOnly(2026, 3, 20), "USD", 160, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 4, 32, 128, pur.Code, 32)]));
+        Assert.True(inv.Status == CommandStatus.Ok, Describe(inv));
+        var m = inv.Value!;
+        Assert.Equal((0m, 897.6m, 24m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs),
+            await t.ScalarAsync<decimal>("select coalesce(sum(amount_lc), 0) from core.journal_line where tenant_id = @t and line_type = 'FX_REALISED'")));
+        Assert.Equal("CLEARED", await ItemStatusAsync(s, conf.JournalDocumentId));
+        Assert.Equal((57.6m, 0m), (
+            await t.ScalarAsync<decimal>($"select dropship_part_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{m.PurchaseInvoiceId}'"),
+            await t.ScalarAsync<decimal>($"select on_hand_part_lc from core.purchase_invoice_line where tenant_id = @t and purchase_invoice_id = '{m.PurchaseInvoiceId}'")));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
+
+        // the invoice is reversed: the clearing and the exchange difference are undone, the confirmation is open again
+        var undone = await ReversePurchaseInvoice(s, "rv1", m.PurchaseInvoiceId);
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((-840m, 840m, "OPEN"), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs), await ItemStatusAsync(s, conf.JournalDocumentId)));
+        inv = await new PurchaseInvoiceCommands(t.App).PostAsync(t.TenantId, Ctx(s, "i2", "purchase.invoice"),
+            new(t.CompanyId, s.Supplier, "SI-2", new DateOnly(2026, 3, 20), "USD", 160, [new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 4, 32, 128, pur.Code, 32)]));
+        Assert.True(inv.Status == CommandStatus.Ok, Describe(inv));
+
+        // a credit of 40 USD net at 7.3: cost of goods sold is taken out at the book rate of the confirmation (7.0 = 280), the rest to 40 x 7.3 = 292 is exchange difference
+        var credit = await PostCredit(s, "cr1", "CN-1", inv.Value!.PurchaseInvoiceId, 50, new PurchaseCreditLineInput("C1", 1, 40, 10));
+        Assert.True(credit.Status == CommandStatus.Ok, Describe(credit));
+        Assert.Equal((0m, 617.6m, -12m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs),
+            await t.ScalarAsync<decimal>($"select amount_lc from core.journal_line where tenant_id = @t and document_id = '{credit.Value!.JournalDocumentId}' and line_type = 'FX_REALISED'")));
+        var back = await ReverseCredit(s, "rcr", credit.Value.CreditNoteId);
+        Assert.True(back.Status == CommandStatus.Ok, Describe(back));
+        Assert.Equal((0m, 897.6m), (await BalanceAsync(s, s.GrIr), await BalanceAsync(s, s.Cogs)));
+        await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
 }
