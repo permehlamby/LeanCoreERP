@@ -813,6 +813,13 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 3.8 and 11,
 2. **Errors.** `INVENTORY.TRACKING_REQUIRED` for a tracked item without tracking, `SCHEMA.INVALID_VALUE` for tracking on an untracked item, `CONFIG.INVALID_REFERENCE` for an unknown lot on a delivery, all from the stock engine.
 3. **Not built.** Returns of tracked lines (`sales-returns:post`, `purchase-returns:post`), tracked lines in dropship, and reservations of tracked items from the order flows (`auto_reserve` skips them).
 
+### 13.2cr The set-up reads (F-IMPL-138, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 09, 3.
+
+1. **Built.** `{resource}:list` and, for a table with one id as its key, `{resource}:get` for the set-up tables: `companies`, `ledgers`, `gl-accounts`, `fiscal-calendars`, `fiscal-years`, `fiscal-periods`, `posting-windows`, `number-series`, `number-series-assignments`, `account-role-assignments`, `exchange-rates`, `payment-terms`, `tax-classes`, `tax-codes`, `tax-code-versions`, `tax-return-boxes`, `company-vat-registrations`, `vat-deduction-keys`, `dimension-types` and `dimension-values`. Permission `read.config`. The filters are equal-to on the columns named in `MasterReads.SetupSpecs`. `fiscal-years`, `fiscal-periods` and `tax-return-boxes` have a composite key and no get. A table without an active flag lists all rows.
+2. **Not built.** `as_of`, sort and includes, `vat-deduction-rates` and `tenant-currencies`.
+
 ### 13.2cq Price differences of FIFO items, lots and warehouse cost keys (F-IMPL-137, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 10, 4.3, 5.6, 6.6 and 11, 7.2.

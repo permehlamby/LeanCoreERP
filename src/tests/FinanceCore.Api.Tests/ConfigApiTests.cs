@@ -46,6 +46,36 @@ public class ConfigApiTests(ApiFixture api) : IClassFixture<ApiFixture>
         Assert.Equal("COMPANY.NOT_DRAFT", Code(twice.Body));
     }
 
+[Fact]
+    public async Task ACallerWithOnlyATokenFindsTheIdsItNeedsAndPostsADocument()
+    {
+        var t = await TestTenant.CreateReadyAsync();
+        string company = t.CompanyId.ToString("D");
+
+        var companies = await Send(t, "companies:list", D(), "s1", "read.config");
+        Assert.Equal(HttpStatusCode.OK, companies.Response.StatusCode);
+        Assert.Equal(company, companies.Body.GetProperty("result").GetProperty("items")[0].GetProperty("company_id").GetString());
+
+        async Task<string> AccountId(string no)
+        {
+            var list = await Send(t, "gl-accounts:list", D(("filter", D(("company_id", company), ("account_no", no)))), "acc-" + no, "read.config");
+            Assert.Equal(HttpStatusCode.OK, list.Response.StatusCode);
+            return list.Body.GetProperty("result").GetProperty("items")[0].GetProperty("account_id").GetString()!;
+        }
+        string bank = await AccountId("1000"), revenue = await AccountId("3000");
+
+        var periods = await Send(t, "fiscal-periods:list", D(("filter", D(("company_id", company), ("fiscal_year", "2026"), ("period_no", "3")))), "s2", "read.config");
+        Assert.Equal("OPEN", periods.Body.GetProperty("result").GetProperty("items")[0].GetProperty("status").GetString());
+
+        var posted = await Send(t, "journal-documents:post", D(("company_id", company), ("document_type", "JOURNAL"), ("document_date", "2026-03-15"), ("posting_date", "2026-03-15"), ("transaction_currency", "DKK"),
+            ("lines", new object[] { D(("line_ref", "1"), ("account_id", bank), ("amount_tc", "100.00")), D(("line_ref", "2"), ("account_id", revenue), ("amount_tc", "-100.00")) })), "post-1", "journal.post");
+        Assert.Equal(HttpStatusCode.OK, posted.Response.StatusCode);
+
+        // a caller without read.config is refused, and a resource with a composite key has no get
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(t, "gl-accounts:list", D(), "s3", "read.ledger")).Response.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(t, "fiscal-years:get", D(), "s4", "read.config")).Response.StatusCode);
+    }
+
     [Fact]
     public async Task DimensionsAreCreatedRuledAndUsedInAPostingOverHttp()
     {

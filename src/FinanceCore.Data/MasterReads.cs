@@ -7,7 +7,7 @@ using Npgsql;
 namespace FinanceCore.Data;
 
 /// <summary>What a master resource lets a caller read (09, 3): its table, its key, the columns a `filter` may name (equal to) and whether the table is the tenant's.</summary>
-public sealed record MasterReadSpec(string Resource, string Table, string IdColumn, string[] Filterable, string OrderBy, bool TenantTable = true, bool Versioned = false, string? ExtensionType = null, bool NoActiveFlag = false);
+public sealed record MasterReadSpec(string Resource, string Table, string IdColumn, string[] Filterable, string OrderBy, bool TenantTable = true, bool Versioned = false, string? ExtensionType = null, bool NoActiveFlag = false, bool NoGet = false);
 
 /// <summary>
 /// The generic get and list of the master data (09, 3, permission read.config): the row as JSON with its typed values, `active` = true by default and `include_inactive` for all
@@ -32,6 +32,35 @@ public sealed class MasterReads(NpgsqlDataSource source)
         new("item-trackings", "item_tracking", "tracking_id", ["item_id", "tracking_no", "kind", "status"], "item_id, tracking_no", NoActiveFlag: true),
         // pattern V: every version is a row and there is no active flag, so the list shows all versions and there is no get by key
         new("account-determinations", "account_determination", "determination_id", ["company_id", "role_code", "item_group_id", "warehouse_id", "partner_id", "item_id", "determination_id"], "company_id, role_code, determination_id, valid_from", Versioned: true)
+    ];
+
+    /// <summary>
+    /// The set-up of a tenant as a caller can read it (09, 3: the config resources of 07 and the calendar and numbering of 04): companies, ledgers, the chart of accounts, fiscal
+    /// years and periods, number series, account roles, exchange rates and the tax and payment set-up. A caller needs these ids to post at all. A table with a composite key
+    /// has a list and no get (`NoGet`); a table without an active flag lists all rows.
+    /// </summary>
+    public static readonly IReadOnlyList<MasterReadSpec> SetupSpecs =
+    [
+        new("companies", "company", "company_id", ["company_code", "country_code", "status", "local_currency"], "company_code", NoActiveFlag: true),
+        new("ledgers", "ledger", "ledger_id", ["company_id", "ledger_code", "is_default"], "company_id, ledger_code"),
+        new("gl-accounts", "gl_account", "account_id", ["company_id", "account_no", "account_type", "account_group", "standard_account_code", "open_item_mode", "currency_code", "posting_blocked"], "company_id, account_no"),
+        new("fiscal-calendars", "fiscal_calendar", "calendar_id", ["calendar_code"], "calendar_code", NoActiveFlag: true),
+        new("fiscal-years", "fiscal_year", "fiscal_year", ["company_id", "fiscal_year", "status", "is_history"], "company_id, fiscal_year", NoActiveFlag: true, NoGet: true),
+        new("fiscal-periods", "fiscal_period", "period_no", ["company_id", "fiscal_year", "period_no", "period_type", "status"], "company_id, fiscal_year, period_no", NoActiveFlag: true, NoGet: true),
+        new("posting-windows", "posting_window", "window_id", ["company_id"], "company_id, effective_from", NoActiveFlag: true),
+        new("number-series", "number_series", "series_id", ["company_id", "series_code"], "company_id, series_code", NoActiveFlag: true),
+        new("number-series-assignments", "number_series_assignment", "assignment_id", ["company_id", "document_type", "series_id", "ledger_id"], "company_id, document_type, effective_from", NoActiveFlag: true),
+        new("account-role-assignments", "account_role_assignment", "assignment_id", ["company_id", "role_code", "account_id", "currency_code", "vat_registration_id"], "company_id, role_code, effective_from", NoActiveFlag: true),
+        new("exchange-rates", "exchange_rate", "rate_id", ["rate_type", "from_currency", "to_currency", "valid_from"], "from_currency, to_currency, rate_type, valid_from", NoActiveFlag: true),
+        new("payment-terms", "payment_terms", "payment_terms_id", ["code", "baseline_rule"], "code"),
+        new("tax-classes", "tax_class", "tax_class_id", ["code"], "code"),
+        new("tax-codes", "tax_code", "tax_code_id", ["company_id", "code", "tax_type", "vat_registration_id"], "company_id, code"),
+        new("tax-code-versions", "tax_code_version", "tax_code_version_id", ["company_id", "tax_code_id"], "company_id, tax_code_id, valid_from", NoActiveFlag: true),
+        new("tax-return-boxes", "tax_return_box", "box_code", ["country_code", "return_type", "box_code", "box_group"], "country_code, return_type, box_code", NoGet: true),
+        new("company-vat-registrations", "company_vat_registration", "registration_id", ["company_id", "country_code", "scheme"], "company_id, country_code, valid_from"),
+        new("vat-deduction-keys", "vat_deduction_key", "deduction_key_id", ["company_id", "registration_id", "key_code", "kind"], "company_id, registration_id, key_code"),
+        new("dimension-types", "dimension_type", "dimension_type_id", ["type_code", "kind", "standard_role"], "type_code"),
+        new("dimension-values", "dimension_value", "dimension_value_id", ["dimension_type_id", "company_id", "value_code"], "dimension_type_id, value_code")
     ];
 
     private static CommandError Error(string code, string phase, string path, params (string Key, object? Value)[] parameters) =>

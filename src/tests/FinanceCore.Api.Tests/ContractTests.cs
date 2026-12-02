@@ -22,12 +22,15 @@ public class ContractTests
         throw new DirectoryNotFoundException("The repository root with the specs was not found");
     }
 
-    private static CommandCatalog Production()
+    // every module the API serves: the document covers the whole catalog, not a slice of it
+    private static CommandCatalog Production() => CommandModules.CreateCatalog();
+
+    [Fact]
+    public void EveryCommandModuleOfTheApiIsInTheListThatTheHostAndTheDocumentUse()
     {
-        var catalog = new CommandCatalog();
-        new PostingModule().Register(catalog);
-        new ConfigModule().Register(catalog);
-        return catalog;
+        var listed = CommandModules.CreateAll().Select(m => m.GetType()).ToHashSet();
+        var all = typeof(ICommandModule).Assembly.GetTypes().Where(t => typeof(ICommandModule).IsAssignableFrom(t) && t is { IsClass: true, IsAbstract: false });
+        Assert.Empty(all.Where(t => !listed.Contains(t)).Select(t => t.Name));
     }
 
     [Fact]
@@ -280,12 +283,15 @@ public class ContractTests
         string specs = SpecText();
         var unnamed = Production().All.Select(c => c.Name).Where(n => !specs.Contains($"`{n}`", StringComparison.Ordinal)).ToList();
         // the generic verbs of 07, 11.1 and 06, 7.4 are written as {resource}:create, :update, :deactivate, :reactivate and :create-version
-        var generic = new[] { ":create", ":update", ":deactivate", ":reactivate", ":create-version" };
+        // and 09, 3 as {resource}:get and {resource}:list
+        var generic = new[] { ":create", ":update", ":deactivate", ":reactivate", ":create-version", ":get", ":list" };
         foreach (string name in unnamed.ToList())
         {
             string verb = name[name.IndexOf(':')..];
             string resource = name[..name.IndexOf(':')];
             if (generic.Contains(verb) && specs.Contains(resource, StringComparison.Ordinal)) unnamed.Remove(name);
+            // the specs also group the verbs of one resource: "`sales-orders:create`, `:change`, `:add-line`" and "`reservations:create`, `:adjust`, `:release`"
+            else if (specs.Contains($"`{resource}:", StringComparison.Ordinal) && specs.Contains($"`{verb}`", StringComparison.Ordinal)) unnamed.Remove(name);
         }
         Assert.Empty(unnamed);
     }

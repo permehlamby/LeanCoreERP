@@ -83,24 +83,8 @@ builder.Services.AddSingleton(sp => new MigrationReads(sp.GetRequiredService<Npg
 builder.Services.AddSingleton(sp => new MigrationCommands(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new CompanyActivator(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new ChainVerification(sp.GetRequiredService<NpgsqlDataSource>()));
-builder.Services.AddSingleton<ICommandModule, PostingModule>();
-builder.Services.AddSingleton<ICommandModule, VatModule>();
-builder.Services.AddSingleton<ICommandModule, ClosingModule>();
-builder.Services.AddSingleton<ICommandModule, ReadModule>();
-builder.Services.AddSingleton<ICommandModule, FeedModule>();
-builder.Services.AddSingleton<ICommandModule, ExtensionModule>();
-builder.Services.AddSingleton<ICommandModule, MigrationModule>();
-builder.Services.AddSingleton<ICommandModule, InventoryModule>();
-builder.Services.AddSingleton<ICommandModule, OrderModule>();
-builder.Services.AddSingleton<ICommandModule, StockModule>();
-builder.Services.AddSingleton<ICommandModule, FulfilmentModule>();
-builder.Services.AddSingleton<ICommandModule, DropshipModule>();
-builder.Services.AddSingleton<ICommandModule, ReturnModule>();
-builder.Services.AddSingleton<ICommandModule, InvoiceModule>();
-builder.Services.AddSingleton<ICommandModule, GrIrReadModule>();
-builder.Services.AddSingleton<ICommandModule, OrderQueryModule>();
-builder.Services.AddSingleton<ICommandModule, DocumentReadModule>();
-builder.Services.AddSingleton<ICommandModule, ConfigModule>();
+// the modules come from one list, which the contract tests also use for api/openapi.json (CommandModules)
+foreach (ICommandModule module in CommandModules.CreateAll()) builder.Services.AddSingleton(module);
 builder.Services.AddSingleton<CommandCatalog>(sp =>
 {
     var catalog = new CommandCatalog();

@@ -104,5 +104,13 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<ListMasterRequest, MasterRowList>("company-consolidation-settings:list", MasterReads.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<MasterReads>().ListAsync(t, c, ConsolidationSettingCommands.ReadSpec, r, ct));
         catalog.Add<MarkRatesUsedRequest, MarkedRatesResult>("exchange-rates:mark-used", RateUsageCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<RateUsageCommands>().MarkUsedAsync(t, c, r, ct));
         catalog.Add<CompanyRequest, ActivatedCompany>("companies:activate", CompanyActivator.ActivatePermission, (sp, t, c, r, ct) => sp.GetRequiredService<CompanyActivator>().ActivateAsync(t, c, r.CompanyId, ct));
+
+        // the set-up of a tenant (09, 3): the ids a caller needs to post, read as lists and, where the key is one id, by key
+        foreach (MasterReadSpec spec in MasterReads.SetupSpecs)
+        {
+            MasterReadSpec s = spec;
+            catalog.Add<ListMasterRequest, MasterRowList>(s.Resource + ":list", MasterReads.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<MasterReads>().ListAsync(t, c, s, r, ct));
+            if (!s.NoGet) catalog.Add<GetMasterRequest, MasterRowResult>(s.Resource + ":get", MasterReads.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<MasterReads>().GetAsync(t, c, s, r, ct));
+        }
     }
 }
