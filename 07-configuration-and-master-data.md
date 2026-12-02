@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cl Partner anonymisation (F-IMPL-132, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 12, 4.3 B and 13.2ck. Migration 0073.
+
+1. **Built.** `anonymisation:run` takes the record class PARTNER (default with the two snapshot classes). A BLOCKED partner is anonymised when its recomputed `retention_until` has passed, no active hold covers it and no open item or open order line refers to it. The personal master data is overwritten, a person loses its credit limits, and the change is logged (`master_change_log` ANONYMISE, `partner.anonymised`).
+2. **Choices.** The partner maximum is derived from the stored dates of the snapshots (4.1 consistency rule), because no other class stores a date. ACTIVE partners are reported only when their stored maximum has passed. Uninvoiced deliveries are not checked separately, an open order line stands for them.
+3. **Open.** Data subject requests (5.1) and their blocking state, the `is_pii` extension values, vat ids of persons and bank accounts (their tables do not exist), the scheduled run with its dry-run period, `retention:extend` and the partner floor writer.
+
 ### 13.2ck The anonymisation run for snapshots (F-IMPL-131, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 12, 4.3 A, 4.4 and 4.5, and on 13.2cj. Migration 0072.

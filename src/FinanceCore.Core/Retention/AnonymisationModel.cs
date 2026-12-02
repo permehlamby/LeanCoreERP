@@ -3,11 +3,12 @@ using FinanceCore.Core.Masters;
 namespace FinanceCore.Core.Retention;
 
 /// <summary>Payload of anonymisation:run (12, 4.3, 13). Mode DRY_RUN (default for a command) or EXECUTE. The scope is optional: a company, and the record classes
-/// LEGAL_SNAPSHOT and ADDRESS_SNAPSHOT (default both). Partner anonymisation (target B) is not part of the run yet.</summary>
+/// LEGAL_SNAPSHOT, ADDRESS_SNAPSHOT and PARTNER (default all three).</summary>
 public sealed record AnonymisationRunRequest(string? Mode = null, Guid? CompanyId = null, IReadOnlyList<string>? RecordClasses = null);
 
 public sealed record AnonymisationRunResult(
-    Guid RunId, string RunType, string Mode, string Status, int SnapshotsAnonymised, int SkippedHold, int Failed, int ItemCount, bool HasMore);
+    Guid RunId, string RunType, string Mode, string Status, int SnapshotsAnonymised, int SkippedHold, int Failed, int ItemCount, bool HasMore,
+    int PartnersAnonymised = 0, int SkippedRetention = 0, int SkippedOpenItems = 0, int SkippedActive = 0);
 
 public static class Anonymisation
 {
@@ -20,7 +21,8 @@ public static class Anonymisation
     public const int MaxCandidatesPerClass = 5000;
 
     public static readonly string[] Modes = ["DRY_RUN", "EXECUTE"];
-    public static readonly string[] SnapshotClasses = ["LEGAL_SNAPSHOT", "ADDRESS_SNAPSHOT"];
+    public static readonly string[] SnapshotClasses = ["LEGAL_SNAPSHOT", "ADDRESS_SNAPSHOT", "PARTNER"];
+    public const string RecomputedEvent = "retention.recomputed";
 
     public static string ModeOf(AnonymisationRunRequest r) => r.Mode ?? "DRY_RUN";
     public static string[] ClassesOf(AnonymisationRunRequest r) =>

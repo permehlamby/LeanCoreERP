@@ -13396,6 +13396,22 @@
           },
           "has_more": {
             "type": "boolean"
+          },
+          "partners_anonymised": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped_retention": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped_open_items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped_active": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "required": [
@@ -13407,7 +13423,11 @@
           "skipped_hold",
           "failed",
           "item_count",
-          "has_more"
+          "has_more",
+          "partners_anonymised",
+          "skipped_retention",
+          "skipped_open_items",
+          "skipped_active"
         ]
       },
       "AssignAccountRoleRequest": {

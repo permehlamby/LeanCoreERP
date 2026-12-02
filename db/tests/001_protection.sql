@@ -1285,6 +1285,20 @@ select pg_temp.expect_count('anonymisation: tenant B sees none of the runs of A'
     $t$select pg_temp.count_as('cmd_read', 'select count(*) from core.anonymisation_run') + pg_temp.count_as('cmd_read', 'select count(*) from core.anonymisation_run_item')$t$, 0);
 select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
 
+-- partner anonymisation (0073, F-IMPL-132)
+select pg_temp.expect_error('partner anonymisation: the retention role cannot change the code or the kind of a partner',
+    $t$set local role cmd_retention; update core.business_partner set partner_code = 'X'$t$, 'permission denied%');
+select pg_temp.expect_error('partner anonymisation: the retention role cannot change the kind of a partner',
+    $t$set local role cmd_retention; update core.business_partner set partner_kind = 'PERSON'$t$, 'permission denied%');
+select pg_temp.expect_error('partner anonymisation: the retention role creates no partner',
+    $t$set local role cmd_retention; insert into core.business_partner (tenant_id, partner_code, partner_kind, created_by, updated_by) values ('11111111-1111-4111-8111-111111111111', 'RX', 'PERSON', 'a', 'a')$t$, 'permission denied%');
+select pg_temp.expect_error('partner anonymisation: the retention role cannot change the country of the partner data',
+    $t$set local role cmd_retention; update core.business_partner_pii set country_code = 'SE'$t$, 'permission denied%');
+select pg_temp.expect_error('partner anonymisation: the retention role writes no order and no open item',
+    $t$set local role cmd_retention; update core.sales_order_line set line_status = 'CLOSED'$t$, 'permission denied%');
+select pg_temp.expect_error('partner anonymisation: the post role cannot anonymise a partner',
+    $t$set local role cmd_post; update core.business_partner set status = 'ANONYMISED'$t$, 'permission denied%');
+
         -- Result
         -- ---------------------------------------------------------------------------------------------------------
         select name, case when ok then 'PASS' else 'FAIL' end as result, detail from test_result order by seq;

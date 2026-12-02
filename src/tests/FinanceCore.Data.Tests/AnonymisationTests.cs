@@ -117,7 +117,83 @@ public class AnonymisationTests
         var commands = new AnonymisationCommands(t.App);
         Assert.Contains("AUTH.PERMISSION_MISSING", (await commands.RunAsync(t.TenantId, t.Context("c1"), new())).Errors.Select(e => e.Code));
         Assert.Contains("SCHEMA.INVALID_VALUE", (await commands.RunAsync(t.TenantId, Run(t, "c2"), new("NOW"))).Errors.Select(e => e.Code));
-        Assert.Contains("SCHEMA.INVALID_VALUE", (await commands.RunAsync(t.TenantId, Run(t, "c3"), new(null, null, ["PARTNER"]))).Errors.Select(e => e.Code));
+        Assert.Contains("SCHEMA.INVALID_VALUE", (await commands.RunAsync(t.TenantId, Run(t, "c3"), new(null, null, ["WHOLE"]))).Errors.Select(e => e.Code));
         Assert.Contains("COMPANY.NOT_FOUND", (await commands.RunAsync(t.TenantId, Run(t, "c4"), new(null, Guid.NewGuid()))).Errors.Select(e => e.Code));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // target B: partners
+    // ---------------------------------------------------------------------------------------------------------
+    private static async Task<Guid> PartnerAsync(TestTenant t, string status, string kind = "PERSON", string? retention = null)
+    {
+        Guid p = Guid.NewGuid();
+        await t.ExecuteAsync(
+            "insert into core.business_partner (tenant_id, partner_id, partner_code, partner_kind, is_customer, status, retention_until, anonymised_at, created_by, updated_by) " +
+            "values (@t, @p, @code, @k, true, @s, @r::date, null, 'x', 'x')", ("p", p), ("code", "P" + p.ToString("N")[..8]), ("k", kind), ("s", status), ("r", (object?)retention ?? DBNull.Value));
+        await t.ExecuteAsync(
+            "insert into core.business_partner_pii (tenant_id, partner_id, legal_name, address_line_1, city, country_code, email, phone, created_by, updated_by) " +
+            "values (@t, @p, 'Ada Lovelace', 'Street 1', 'Copenhagen', 'DK', 'ada@example.org', '+45 1', 'x', 'x')", ("p", p));
+        await t.ExecuteAsync(
+            "insert into core.partner_company_relation (tenant_id, partner_id, company_id, is_customer, credit_limit, credit_limit_currency, created_by, updated_by) values (@t, @p, @c, true, 500, 'DKK', 'x', 'x')",
+            ("p", p), ("c", t.CompanyId));
+        return p;
+    }
+
+    private static async Task SnapshotOfPartnerAsync(TestTenant t, Guid partner, string retention)
+    {
+        Guid doc = await DueDocumentAsync(t, retention);
+        await t.ExecuteAsync("alter table core.document_legal_snapshot disable trigger document_legal_snapshot_append_only");
+        try { await t.ExecuteAsync("update core.document_legal_snapshot set partner_id = @p where tenant_id = @t and document_id = @d", ("p", partner), ("d", doc)); }
+        finally { await t.ExecuteAsync("alter table core.document_legal_snapshot enable trigger document_legal_snapshot_append_only"); }
+    }
+
+    [Fact]
+    public async Task ABlockedPartnerWithNothingToKeepIsAnonymisedAndLogged()
+    {
+        var t = await TestTenant.CreateReadyAsync();
+        var commands = new AnonymisationCommands(t.App);
+        Guid person = await PartnerAsync(t, "BLOCKED"), org = await PartnerAsync(t, "BLOCKED", "ORGANISATION");
+
+        var dry = await commands.RunAsync(t.TenantId, Run(t, "d1"), new(null, null, ["PARTNER"]));
+        Assert.True(dry.Status == CommandStatus.Ok, Describe(dry));
+        Assert.Equal(2, dry.Value!.PartnersAnonymised);
+        Assert.Equal("BLOCKED", await t.ScalarAsync<string>("select status from core.business_partner where tenant_id = @t and partner_id = @p", ("p", person)));
+
+        var run = await commands.RunAsync(t.TenantId, Run(t, "d2"), new("EXECUTE", null, ["PARTNER"]));
+        Assert.True(run.Status == CommandStatus.Ok, Describe(run));
+        Assert.Equal((2, 0), (run.Value!.PartnersAnonymised, run.Value.SkippedHold));
+        Assert.Equal(2L, await t.ScalarAsync<long>("select count(*) from core.business_partner p join core.business_partner_pii i using (tenant_id, partner_id) where p.tenant_id = @t and p.status = 'ANONYMISED' and p.anonymised_at is not null and i.legal_name = 'ANONYMISED' and i.city is null and i.email is null and i.phone is null and i.country_code = 'DK'"));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.partner_company_relation where tenant_id = @t and partner_id = @p and credit_limit is null", ("p", person)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.partner_company_relation where tenant_id = @t and partner_id = @p and credit_limit = 500", ("p", org)));   // only the limits of persons
+        Assert.Equal(2L, await t.ScalarAsync<long>("select count(*) from core.master_change_log where tenant_id = @t and entity_type = 'PARTNER' and action = 'ANONYMISE' and reason_code = 'SYSTEM' and old_value is null and new_value is null"));
+        Assert.Equal(2L, await t.ScalarAsync<long>("select count(*) from core.outbox_event where tenant_id = @t and event_type = 'partner.anonymised' and entity_type = 'PARTNER'"));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.command_log where tenant_id = @t and command_name = 'anonymisation:run'"));
+
+        var again = await commands.RunAsync(t.TenantId, Run(t, "d3"), new("EXECUTE", null, ["PARTNER"]));
+        Assert.Equal(0, again.Value!.ItemCount);   // an anonymised partner is not a candidate
+    }
+
+    [Fact]
+    public async Task APartnerIsSkippedForItsRetentionItsHoldItsStatusAndTheMaximumIsRecomputed()
+    {
+        var t = await TestTenant.CreateReadyAsync();
+        var commands = new AnonymisationCommands(t.App);
+        Guid kept = await PartnerAsync(t, "BLOCKED", retention: "2020-01-01"), held = await PartnerAsync(t, "BLOCKED"), active = await PartnerAsync(t, "ACTIVE", retention: "2020-01-01");
+        await SnapshotOfPartnerAsync(t, kept, "2999-12-31");   // a record of the partner that is kept long: the stored maximum is too short
+        var hold = await new LegalHoldCommands(t.App).PlaceAsync(t.TenantId, t.Context("h1", LegalHolds.Permission), new("PARTNER", null, held, "Case", "Skat", "C-1"));
+        Assert.True(hold.Status == CommandStatus.Ok, Describe(hold));
+
+        var run = await commands.RunAsync(t.TenantId, Run(t, "e1"), new("EXECUTE", null, ["PARTNER"]));
+        Assert.True(run.Status == CommandStatus.Ok, Describe(run));
+        Assert.Equal((0, 1, 1, 1), (run.Value!.PartnersAnonymised, run.Value.SkippedRetention, run.Value.SkippedHold, run.Value.SkippedActive));
+        Assert.Equal("2999-12-31", await t.ScalarAsync<string>("select retention_until::text from core.business_partner where tenant_id = @t and partner_id = @p", ("p", kept)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.outbox_event where tenant_id = @t and event_type = 'retention.recomputed' and is_audit"));
+        Assert.Equal(0L, await t.ScalarAsync<long>("select count(*) from core.business_partner where tenant_id = @t and status = 'ANONYMISED'"));
+
+        // the hold is released: the partner goes
+        await new LegalHoldCommands(t.App).ReleaseAsync(t.TenantId, t.Context("h2", LegalHolds.Permission), new(hold.Value!.HoldId, "Closed"));
+        var next = await commands.RunAsync(t.TenantId, Run(t, "e2"), new("EXECUTE", null, ["PARTNER"]));
+        Assert.Equal((1, 1, 1), (next.Value!.PartnersAnonymised, next.Value.SkippedRetention, next.Value.SkippedActive));
+        Assert.Equal("ANONYMISED", await t.ScalarAsync<string>("select status from core.business_partner where tenant_id = @t and partner_id = @p", ("p", held)));
     }
 }
