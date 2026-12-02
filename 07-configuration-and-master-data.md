@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cp Tracked items in deliveries and receipts (F-IMPL-136, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 10, 3.8 and 11, 6.3 and 7.1.
+
+1. **Built.** `tracking` (`tracking_no`, `expiry_date`, `production_date`, `supplier_ref`) on the lines of `sales-deliveries:post` and `purchase-receipts:post`, passed to the derived stock document. A receipt creates the lot or serial in the same transaction, a delivery names an existing one. The tracking id of the movement is stored on the delivery or receipt line (it is in the line hash) and carried onto the reversal lines. The tracking is part of the request fingerprint.
+2. **Errors.** `INVENTORY.TRACKING_REQUIRED` for a tracked item without tracking, `SCHEMA.INVALID_VALUE` for tracking on an untracked item, `CONFIG.INVALID_REFERENCE` for an unknown lot on a delivery, all from the stock engine.
+3. **Not built.** Returns of tracked lines (`sales-returns:post`, `purchase-returns:post`), tracked lines in dropship, and reservations of tracked items from the order flows (`auto_reserve` skips them).
+
 ### 13.2co The ledger, valuation and lot trace reads (F-IMPL-135, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 10, 6.3 and 8.

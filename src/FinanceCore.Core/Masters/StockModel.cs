@@ -46,6 +46,9 @@ public sealed record StockBalancesResult(DateOnly AsOfDate, IReadOnlyList<StockB
 public static class StockValuation
 {
     public const string PostPermission = "stock.post", ReadPermission = "read.inventory";
+
+    /// <summary>The tracking data of a line as it enters a request fingerprint.</summary>
+    public static string TrackingKey(StockTracking? k) => k is null ? "-" : $"{k.TrackingNo}/{k.ExpiryDate:yyyy-MM-dd}/{k.ProductionDate:yyyy-MM-dd}/{k.SupplierRef}";
     public static readonly string[] DocumentTypes = ["RECEIPT", "ISSUE", "TRANSFER", "ADJUSTMENT", "STATUS_CHANGE"];
     public static readonly string[] StockStatuses = ["AVAILABLE", "QUARANTINE", "BLOCKED"];
 
@@ -73,7 +76,7 @@ public static class StockValuation
             l.LineRef, l.ItemId.ToString("D"), l.WarehouseId.ToString("D"), l.LocationId?.ToString("D") ?? "-", l.Quantity.ToString(CultureInfo.InvariantCulture), l.UnitCode,
             l.UnitPrice?.ToString(CultureInfo.InvariantCulture) ?? "-", l.Currency ?? "-", l.Adjustment is { } a
                 ? $"{a.Mode}/{a.Direction}/{a.CountedQuantity}/{a.ExpectedBookQuantity}/{a.CountRef}" : "-", l.LineText ?? "-",
-            l.Tracking is { } k ? $"{k.TrackingNo}/{k.ExpiryDate:yyyy-MM-dd}/{k.ProductionDate:yyyy-MM-dd}/{k.SupplierRef}" : "-", l.StockStatus ?? "-", l.FromStatus ?? "-", l.ToStatus ?? "-",
+            StockValuation.TrackingKey(l.Tracking), l.StockStatus ?? "-", l.FromStatus ?? "-", l.ToStatus ?? "-",
             l.ToWarehouseId?.ToString("D") ?? "-", l.ToLocationId?.ToString("D") ?? "-", l.ReservationId?.ToString("D") ?? "-")));
         return MasterRules.Fingerprint("stock-documents:post",
             $"{r.CompanyId:D}|{r.DocumentType}|{r.DocumentDate:yyyy-MM-dd}|{r.PostingDate:yyyy-MM-dd}|{r.ReasonCode}|{r.HeaderText}|{r.SourceDocumentRef}|{lines}" + (r.SupplierPartnerId is { } s ? $"|supplier={s:D}" : ""));

@@ -2982,4 +2982,49 @@ public class FulfilmentTests
         Assert.Equal((300m, -300m), (await BalanceAsync(s, s.Cogs), await BalanceAsync(s, s.GrIr)));
         await VerifyChainsAsync(s, "LEDGER", "CLEARING", "FULFILMENT");
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task ATrackedItemIsReceivedIntoALotDeliveredFromItAndBothAreReversedWithTheLot()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        Guid group = await t.ScalarAsync<Guid>("select item_group_id from core.item where tenant_id = @t and item_id = @i", ("i", s.Item));
+        Guid lotItem = await MasterAsync(t, "items", "lot", D(("item_no", "LOT-1"), ("name", "Lot item"), ("item_type", "GOODS"), ("base_unit", "C62"), ("quantity_scale", 0), ("item_group_id", group), ("tracking_mode", "LOT")));
+        await MasterAsync(t, "item-companies", "iclot", D(("company_id", t.CompanyId), ("item_id", lotItem), ("valuation_method", "MOVING_AVERAGE")));
+        var po = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "po", "purchase.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "DKK"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DE")),
+            [D(("item_id", lotItem), ("quantity", 20), ("unit_code", "C62"), ("unit_price", 10m), ("warehouse_id", s.Warehouse))]));
+        Assert.True(po.Status == CommandStatus.Ok, Describe(po));
+
+        // a receipt of a tracked item needs the lot, and a lot of an untracked item is refused
+        var missing = await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r0", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.Value!.OrderId, 1, 10, "C62")]));
+        Assert.Equal(["INVENTORY.TRACKING_REQUIRED"], Codes(missing));
+        var lot = new StockTracking("L-1", SupplierRef: "BOLT");
+        var received = await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.Value.OrderId, 1, 20, "C62", Tracking: lot)]));
+        Assert.True(received.Status == CommandStatus.Ok, Describe(received));
+        Guid trackingId = await t.ScalarAsync<Guid>("select tracking_id from core.item_tracking where tenant_id = @t and item_id = @i and tracking_no = 'L-1'", ("i", lotItem));
+        Assert.Equal(trackingId, await t.ScalarAsync<Guid>("select tracking_id from core.purchase_receipt_line where tenant_id = @t and receipt_id = @d", ("d", received.Value!.DocumentId)));
+        Assert.True((await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.Value.OrderId, 1, 20, "C62", Tracking: lot)]))).IdempotentReplay);
+        Assert.Contains("IDEMPOTENCY.KEY_REUSED_DIFFERENT_REQUEST", Codes(await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.Value.OrderId, 1, 20, "C62", Tracking: new StockTracking("L-2"))]))));
+
+        // the delivery takes the lot by number and names it on its line
+        var so = await SalesOrderAsync(s, "so", W(GoodsLine(s, 8, 25m), "item_id", lotItem));
+        Assert.Equal(["INVENTORY.TRACKING_REQUIRED"], Codes(await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d0", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 8, "C62")]))));
+        var delivered = await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d1", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 8, "C62", Tracking: new StockTracking("L-1"))]));
+        Assert.True(delivered.Status == CommandStatus.Ok, Describe(delivered));
+        Assert.Equal(trackingId, await t.ScalarAsync<Guid>("select tracking_id from core.sales_delivery_line where tenant_id = @t and delivery_id = @d", ("d", delivered.Value!.DocumentId)));
+        var trace = await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"));
+        Assert.Equal((12m, 2), (trace.Value!.OnHandQuantity, trace.Value.Movements.Count));
+
+        // the reversals carry the lot
+        var back = await s.Cmds.ReverseDeliveryAsync(t.TenantId, Ctx(s, "x1", "sales.deliver"), new(t.CompanyId, delivered.Value.DocumentId, "ERROR", new DateOnly(2026, 3, 13)));
+        Assert.True(back.Status == CommandStatus.Ok, Describe(back));
+        Assert.Equal(trackingId, await t.ScalarAsync<Guid>("select tracking_id from core.sales_delivery_line where tenant_id = @t and delivery_id = @d", ("d", back.Value!.DocumentId)));
+        Assert.Equal(20m, (await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr2", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"))).Value!.OnHandQuantity);
+        var unreceived = await s.Cmds.ReverseReceiptAsync(t.TenantId, Ctx(s, "x2", "purchase.receive"), new(t.CompanyId, received.Value.DocumentId, "ERROR", new DateOnly(2026, 3, 14)));
+        Assert.True(unreceived.Status == CommandStatus.Ok, Describe(unreceived));
+        Assert.Equal(0m, (await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr3", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"))).Value!.OnHandQuantity);
+        await VerifyChainsAsync(s, "LEDGER", "FULFILMENT", "STOCK");
+    }
 }

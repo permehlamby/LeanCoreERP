@@ -3,13 +3,13 @@ using System.Globalization;
 namespace FinanceCore.Core.Masters;
 
 // ---- sales-deliveries:post (11, 6.3) and purchase-receipts:post (11, 7.1), first slice: stock and service lines of live orders, items without tracking
-public sealed record DeliveryLineInput(string LineRef, Guid SalesOrderId, int SalesOrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId = null, Guid? LocationId = null);
+public sealed record DeliveryLineInput(string LineRef, Guid SalesOrderId, int SalesOrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId = null, Guid? LocationId = null, StockTracking? Tracking = null);
 
 public sealed record PostDeliveryRequest(
     Guid CompanyId, DateOnly DeliveryDate, IReadOnlyList<DeliveryLineInput> Lines, Guid? WarehouseId = null, string? CarrierReference = null, string? TrackingReference = null,
     string? SourceDocumentRef = null);
 
-public sealed record ReceiptLineInput(string LineRef, Guid PurchaseOrderId, int PurchaseOrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId = null, Guid? LocationId = null);
+public sealed record ReceiptLineInput(string LineRef, Guid PurchaseOrderId, int PurchaseOrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId = null, Guid? LocationId = null, StockTracking? Tracking = null);
 
 public sealed record PostReceiptRequest(
     Guid CompanyId, DateOnly ReceiptDate, IReadOnlyList<ReceiptLineInput> Lines, Guid? WarehouseId = null, string? DeliveryNoteReference = null, string? SourceDocumentRef = null);
@@ -37,10 +37,10 @@ public static class FulfilmentRules
         Math.Round(orderLineNetAmount * receivedBaseQuantity / orderLineBaseQuantity, currencyScale, MidpointRounding.AwayFromZero);
 
     private static string Lines(IReadOnlyList<DeliveryLineInput> l) => string.Join("#", l.Select(x => string.Join("|", x.LineRef, x.SalesOrderId.ToString("D"), x.SalesOrderLineNo,
-        x.Quantity.ToString(CultureInfo.InvariantCulture), x.UnitCode, x.WarehouseId?.ToString("D") ?? "-", x.LocationId?.ToString("D") ?? "-")));
+        x.Quantity.ToString(CultureInfo.InvariantCulture), x.UnitCode, x.WarehouseId?.ToString("D") ?? "-", x.LocationId?.ToString("D") ?? "-", StockValuation.TrackingKey(x.Tracking))));
 
     private static string Lines(IReadOnlyList<ReceiptLineInput> l) => string.Join("#", l.Select(x => string.Join("|", x.LineRef, x.PurchaseOrderId.ToString("D"), x.PurchaseOrderLineNo,
-        x.Quantity.ToString(CultureInfo.InvariantCulture), x.UnitCode, x.WarehouseId?.ToString("D") ?? "-", x.LocationId?.ToString("D") ?? "-")));
+        x.Quantity.ToString(CultureInfo.InvariantCulture), x.UnitCode, x.WarehouseId?.ToString("D") ?? "-", x.LocationId?.ToString("D") ?? "-", StockValuation.TrackingKey(x.Tracking))));
 
     public static byte[] Fingerprint(PostDeliveryRequest r) =>
         MasterRules.Fingerprint("sales-deliveries:post", $"{r.CompanyId:D}|{r.DeliveryDate:yyyy-MM-dd}|{r.WarehouseId}|{r.CarrierReference}|{r.TrackingReference}|{r.SourceDocumentRef}|{Lines(r.Lines)}");

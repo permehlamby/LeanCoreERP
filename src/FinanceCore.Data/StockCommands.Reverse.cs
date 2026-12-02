@@ -317,7 +317,7 @@ public sealed partial class StockCommands
         })).ToList();
         byte[] movementDigest = StockHash2.MovementDigest(movementRows, consumptionRows);
         byte[]? detailDigest = options?.DetailDigest is { } provide
-            ? await provide(new StockDerivation(stockId, mirrorJournalId, mirrors.Select(m => new DerivedMovement(m.LineNo, m.RequestIndex, m.BaseQuantity, m.ValueLc)).ToList()))
+            ? await provide(new StockDerivation(stockId, mirrorJournalId, mirrors.Select(m => new DerivedMovement(m.LineNo, m.RequestIndex, m.BaseQuantity, m.ValueLc, m.TrackingId)).ToList()))
             : null;
         var body = new Dictionary<string, object?>
         {

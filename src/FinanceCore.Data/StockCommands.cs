@@ -10,7 +10,7 @@ using NpgsqlTypes;
 namespace FinanceCore.Data;
 
 /// <summary>A movement as derived, for the fulfilment command that embeds the stock document: the line of the request it came from, its base quantity and value.</summary>
-internal sealed record DerivedMovement(int LineNo, int RequestIndex, decimal BaseQuantity, decimal ValueLc);
+internal sealed record DerivedMovement(int LineNo, int RequestIndex, decimal BaseQuantity, decimal ValueLc, Guid? TrackingId = null);
 
 internal sealed record StockDerivation(Guid StockDocumentId, Guid? JournalDocumentId, IReadOnlyList<DerivedMovement> Movements);
 
@@ -392,7 +392,7 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         })).ToList();
         byte[] movementDigest = StockHash2.MovementDigest(movementRows, consumptionRows);
         byte[]? detailDigest = options?.DetailDigest is { } provide
-            ? await provide(new StockDerivation(stockId, journalId, planned.Where(m => m.RequestIndex >= 0).Select(m => new DerivedMovement(m.LineNo, m.RequestIndex, m.BaseQuantity, m.ValueLc)).ToList()))
+            ? await provide(new StockDerivation(stockId, journalId, planned.Where(m => m.RequestIndex >= 0).Select(m => new DerivedMovement(m.LineNo, m.RequestIndex, m.BaseQuantity, m.ValueLc, m.TrackingId)).ToList()))
             : null;
         var body = new Dictionary<string, object?>
         {

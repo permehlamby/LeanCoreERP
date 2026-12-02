@@ -238,7 +238,7 @@ public sealed partial class FulfilmentCommands
                 {
                     ["tenant_id"] = tenantId, ["company_id"] = companyId, ["document_id"] = documentId, ["line_no"] = l.LineNo, ["order_id"] = l.OrderId, ["order_line_no"] = l.OrderLineNo,
                     ["item_id"] = l.ItemId, ["quantity"] = -l.Quantity, ["unit_code"] = l.UnitCode, ["base_quantity"] = -l.BaseQuantity, ["warehouse_id"] = l.WarehouseId,
-                    ["location_id"] = l.LocationId, ["tracking_id"] = null, ["stock_status"] = "AVAILABLE", ["stock_document_line_no"] = m?.LineNo, ["stock_document_line_count"] = m is null ? 0 : l.StockLineCount,
+                    ["location_id"] = l.LocationId, ["tracking_id"] = m?.TrackingId, ["stock_status"] = "AVAILABLE", ["stock_document_line_no"] = m?.LineNo, ["stock_document_line_count"] = m is null ? 0 : l.StockLineCount,
                     ["unit_price"] = l.UnitPrice, ["currency"] = l.Currency,
                     ["value_lc"] = m is null ? null : Enumerable.Range(l.StockLine!.Value - 1, Math.Max(1, l.StockLineCount)).Sum(x => sales ? -byStockLine[x].ValueLc : byStockLine[x].ValueLc)
                 });
@@ -290,13 +290,14 @@ public sealed partial class FulfilmentCommands
         {
             await using var cmd = tx.Command(
                 $"insert into core.{kind.Line} (tenant_id, company_id, {kind.Id}, line_no, {kind.OrderIdColumn}, {kind.OrderLineColumn}, item_id, quantity, unit_code, base_quantity, warehouse_id, location_id, " +
-                "stock_status, stock_document_line_no, value_lc" + (sales ? "" : ", unit_price, currency, stock_document_line_count") + ") values (@t, @c, @id, @n, @o, @ol, @i, @q, @u, @bq, @w, @l, 'AVAILABLE', @sl, @v" +
+                "tracking_id, stock_status, stock_document_line_no, value_lc" + (sales ? "" : ", unit_price, currency, stock_document_line_count") + ") values (@t, @c, @id, @n, @o, @ol, @i, @q, @u, @bq, @w, @l, @tr, 'AVAILABLE', @sl, @v" +
                 (sales ? "" : ", @up, @cur, @slc") + ")");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("id", documentId); cmd.Parameters.AddWithValue("n", row["line_no"]!);
             cmd.Parameters.AddWithValue("o", row["order_id"]!); cmd.Parameters.AddWithValue("ol", row["order_line_no"]!); cmd.Parameters.AddWithValue("i", row["item_id"]!);
             cmd.Parameters.AddWithValue("q", row["quantity"]!); cmd.Parameters.AddWithValue("u", row["unit_code"]!); cmd.Parameters.AddWithValue("bq", row["base_quantity"]!);
             cmd.Parameters.Add(new NpgsqlParameter("w", NpgsqlDbType.Uuid) { Value = row["warehouse_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("l", NpgsqlDbType.Uuid) { Value = row["location_id"] ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter("tr", NpgsqlDbType.Uuid) { Value = row["tracking_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("sl", NpgsqlDbType.Integer) { Value = row["stock_document_line_no"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("v", NpgsqlDbType.Numeric) { Value = row["value_lc"] ?? DBNull.Value });
             if (!sales)

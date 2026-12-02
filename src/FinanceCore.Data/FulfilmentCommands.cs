@@ -15,7 +15,7 @@ namespace FinanceCore.Data;
 /// of 11, 9: the order rows, the counters, the LEDGER and STOCK heads (the stock command embeds its stock document and journal), then the FULFILMENT head. The delivery or receipt is a
 /// node of the FULFILMENT chain; its row hash is the detail_digest of the stock document, which names it by id (11, 5.5). A line of a goods item is one movement of the derived stock
 /// document (ISSUE for a delivery, RECEIPT for a receipt valued at the share of the net amount of the order line); a service line has no movement, and a document of service lines only
-/// has no stock document. Progress (delivered or received, the limit with the over tolerance) is computed under the order lock. Built choices are in 07, 13.2w. Not built: tracking,
+/// has no stock document. Progress (delivered or received, the limit with the over tolerance) is computed under the order lock. Built choices are in 07, 13.2w. Tracking (lot or serial on a line, F-IMPL-136) is passed to the stock document and the movement's tracking_id is kept on the line. Not built:
 /// reservations (no CONSUME), the coverage of a receipt by an earlier supplier invoice, dropship, intercompany, reversal, foreign-currency orders, the lock order of the period row.
 /// </summary>
 public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
@@ -40,15 +40,15 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
     private static readonly Kind Receipt = new(OrderKind.Purchase, FulfilmentRules.ReceivePermission, FulfilmentHash2.Receipt, "purchase_receipt", "purchase_receipt_line", "receipt_id",
         "receipt_number", "receipt_date", "supplier_partner_id", "purchase_order_id", "purchase_order_line_no", "RECEIPT", "receipt.posted", "PURCHASE_RECEIPT", "PURCHASE_RECEIPT");
 
-    private sealed record In(string LineRef, Guid OrderId, int OrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId, Guid? LocationId);
+    private sealed record In(string LineRef, Guid OrderId, int OrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId, Guid? LocationId, StockTracking? Tracking = null);
 
     public Task<CommandResult<FulfilmentResult>> PostDeliveryAsync(Guid tenantId, CommandContext ctx, PostDeliveryRequest req, CancellationToken ct = default) =>
         PostAsync(Delivery, tenantId, ctx, req.CompanyId, req.DeliveryDate, req.WarehouseId, req.CarrierReference, req.TrackingReference, req.SourceDocumentRef,
-            (req.Lines ?? []).Select(l => new In(l.LineRef, l.SalesOrderId, l.SalesOrderLineNo, l.Quantity, l.UnitCode, l.WarehouseId, l.LocationId)).ToList(), FulfilmentRules.Fingerprint(req), ct);
+            (req.Lines ?? []).Select(l => new In(l.LineRef, l.SalesOrderId, l.SalesOrderLineNo, l.Quantity, l.UnitCode, l.WarehouseId, l.LocationId, l.Tracking)).ToList(), FulfilmentRules.Fingerprint(req), ct);
 
     public Task<CommandResult<FulfilmentResult>> PostReceiptAsync(Guid tenantId, CommandContext ctx, PostReceiptRequest req, CancellationToken ct = default) =>
         PostAsync(Receipt, tenantId, ctx, req.CompanyId, req.ReceiptDate, req.WarehouseId, req.DeliveryNoteReference, null, req.SourceDocumentRef,
-            (req.Lines ?? []).Select(l => new In(l.LineRef, l.PurchaseOrderId, l.PurchaseOrderLineNo, l.Quantity, l.UnitCode, l.WarehouseId, l.LocationId)).ToList(), FulfilmentRules.Fingerprint(req), ct);
+            (req.Lines ?? []).Select(l => new In(l.LineRef, l.PurchaseOrderId, l.PurchaseOrderLineNo, l.Quantity, l.UnitCode, l.WarehouseId, l.LocationId, l.Tracking)).ToList(), FulfilmentRules.Fingerprint(req), ct);
 
     private async Task<CommandResult<FulfilmentResult>> PostAsync(
         Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, Guid? headerWarehouse, string? reference1, string? reference2, string? sourceRef,
@@ -334,7 +334,7 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
                 {
                     ["tenant_id"] = tenantId, ["company_id"] = companyId, ["document_id"] = documentId, ["line_no"] = lineRows.Count + 1, ["order_id"] = w.Input.OrderId,
                     ["order_line_no"] = w.Input.OrderLineNo, ["item_id"] = w.ItemId, ["quantity"] = w.Input.Quantity, ["unit_code"] = w.Input.UnitCode, ["base_quantity"] = w.BaseQuantity,
-                    ["warehouse_id"] = w.Warehouse, ["location_id"] = w.Input.LocationId, ["tracking_id"] = null, ["stock_status"] = "AVAILABLE",
+                    ["warehouse_id"] = w.Warehouse, ["location_id"] = w.Input.LocationId, ["tracking_id"] = m?.TrackingId, ["stock_status"] = "AVAILABLE",
                     ["stock_document_line_no"] = m?.LineNo, ["stock_document_line_count"] = sm.Count, ["unit_price"] = unitPrice, ["currency"] = currency, ["value_lc"] = value
                 });
             }
@@ -369,7 +369,7 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                 decimal orderedNet = purchase ? Num(w.OrderLine, "net_amount") : 0m, orderedBase = purchase ? Num(w.OrderLine, "base_quantity") : 0m;
                 if (!covers.TryGetValue(w.Index, out var pieces))
                 {
-                    stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, w.Input.Quantity, w.Input.UnitCode, w.Input.LocationId, Currency: purchase ? fxCurrency : null,
+                    stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, w.Input.Quantity, w.Input.UnitCode, w.Input.LocationId, Currency: purchase ? fxCurrency : null, Tracking: w.Input.Tracking,
                         ReservationId: purchase ? null : await OrderCommands.ActiveReservationOfLineAsync(tx, tenantId, companyId, w.Input.OrderId, w.Input.OrderLineNo, w.Warehouse!.Value, ct)));
                     requestWork.Add(w.Index);
                     if (purchase) values[first] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity, valueScale);
@@ -381,13 +381,13 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                 decimal coveredQty = coveredBase / factor, restQty = w.Input.Quantity - coveredQty;
                 if (Math.Round(coveredQty, 6) != coveredQty || coveredQty * factor != coveredBase || Math.Round(restQty, 6) != restQty)
                     throw new CoverRejection(Error("LIMIT.RECEIPT_SPLIT_UNIT_NOT_BUILT", "P4", $"/lines/{w.Index}/quantity", ("unit_code", w.Input.UnitCode)));
-                stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, coveredQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency));
+                stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, coveredQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency, Tracking: w.Input.Tracking));
                 requestWork.Add(w.Index); values[first] = fxCurrency is null ? coveredValue : coveredTc; sources[first] = "INVOICE";
                 if (fxCurrency is not null) valuesLc[first] = coveredValue;
                 int count = 1;
                 if (restQty > 0m)
                 {
-                    stockInputs.Add(new StockLineInput(w.Input.LineRef + "#R", w.ItemId, w.Warehouse!.Value, restQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency));
+                    stockInputs.Add(new StockLineInput(w.Input.LineRef + "#R", w.ItemId, w.Warehouse!.Value, restQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency, Tracking: w.Input.Tracking));
                     requestWork.Add(w.Index);
                     values[first + 1] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity - coveredBase, valueScale);
                     count = 2;
@@ -528,13 +528,14 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
             bool purchase = kind.Order.Kind == "PURCHASE";
             await using var cmd = tx.Command(
                 $"insert into core.{kind.Line} (tenant_id, company_id, {kind.Id}, line_no, {kind.OrderIdColumn}, {kind.OrderLineColumn}, item_id, quantity, unit_code, base_quantity, warehouse_id, location_id, " +
-                "stock_status, stock_document_line_no, value_lc" + (purchase ? ", unit_price, currency, stock_document_line_count" : "") + ") values (@t, @c, @id, @n, @o, @ol, @i, @q, @u, @bq, @w, @l, 'AVAILABLE', @sl, @v" +
+                "tracking_id, stock_status, stock_document_line_no, value_lc" + (purchase ? ", unit_price, currency, stock_document_line_count" : "") + ") values (@t, @c, @id, @n, @o, @ol, @i, @q, @u, @bq, @w, @l, @tr, 'AVAILABLE', @sl, @v" +
                 (purchase ? ", @up, @cur, @slc" : "") + ")");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("id", documentId); cmd.Parameters.AddWithValue("n", row["line_no"]!);
             cmd.Parameters.AddWithValue("o", row["order_id"]!); cmd.Parameters.AddWithValue("ol", row["order_line_no"]!); cmd.Parameters.AddWithValue("i", row["item_id"]!);
             cmd.Parameters.AddWithValue("q", row["quantity"]!); cmd.Parameters.AddWithValue("u", row["unit_code"]!); cmd.Parameters.AddWithValue("bq", row["base_quantity"]!);
             cmd.Parameters.Add(new NpgsqlParameter("w", NpgsqlDbType.Uuid) { Value = row["warehouse_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("l", NpgsqlDbType.Uuid) { Value = row["location_id"] ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter("tr", NpgsqlDbType.Uuid) { Value = row["tracking_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("sl", NpgsqlDbType.Integer) { Value = row["stock_document_line_no"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("v", NpgsqlDbType.Numeric) { Value = row["value_lc"] ?? DBNull.Value });
             if (purchase)
