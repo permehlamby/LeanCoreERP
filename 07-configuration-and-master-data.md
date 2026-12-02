@@ -812,7 +812,8 @@ PROPOSED, written down so that spec and code agree. It builds on 12, 5.1 to 5.3 
 1. **Built.** `data-subject-requests:create`, `:update-status`, `:decide`, `:complete` and `:withdraw` (`dsr.manage`). The statuses and the decision codes follow 5.1. A FULFILLED decision keeps the request IN_PROGRESS until `complete`, so a decision and its fulfilment are two audit events. An ERASURE is completed only once the partner is anonymised.
 2. **Built.** The processing restriction follows the requests of the partner (RESTRICTION and OBJECTION while open or completed, a refused or partial ERASURE until the partner is anonymised, never after a withdrawal) and each change is `partner.restricted`.
 3. **Built.** An open request other than an ERASURE stops the anonymisation of its partner (4.3 B, condition 5, outcome `SKIPPED_REQUEST`).
-4. **Open.** Enforcement of `MASTER.PARTNER_RESTRICTED` in the order, delivery, invoice and return commands, `READ.PARTNER_RESTRICTED`, exports for ACCESS and PORTABILITY, reads of the requests, and an erasure as the authority to anonymise an ACTIVE partner (4.3 B, condition 1).
+4. **Already in place.** `MASTER.PARTNER_RESTRICTED` is enforced in the posting of invoice documents, order placement and header change, deliveries, receipts, stock receipts, returns, sales and purchase invoices and credit notes and the dropship commands, and `READ.PARTNER_RESTRICTED` in the partner reads; the column they read is the one these commands now write. Intercompany orders are organisations and cannot be restricted by a request.
+5. **Open.** Exports for ACCESS and PORTABILITY, reads of the requests, and an erasure as the authority to anonymise an ACTIVE partner (4.3 B, condition 1).
 
 ### 13.2cl Partner anonymisation (F-IMPL-132, 2026-12-02)
 
