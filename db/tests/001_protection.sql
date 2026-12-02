@@ -1299,6 +1299,38 @@ select pg_temp.expect_error('partner anonymisation: the retention role writes no
 select pg_temp.expect_error('partner anonymisation: the post role cannot anonymise a partner',
     $t$set local role cmd_post; update core.business_partner set status = 'ANONYMISED'$t$, 'permission denied%');
 
+-- data subject requests (0074, F-IMPL-133)
+select pg_temp.expect_error('dsr: a request is about a person: a partner that is not a person is refused',
+    $t$set local role cmd_config; insert into core.data_subject_request (tenant_id, partner_id, request_type, received_at, due_date, created_by, updated_by)
+       values ('11111111-1111-4111-8111-111111111111', gen_random_uuid(), 'ACCESS', now(), current_date, 'a', 'a')$t$, '%NOT_A_PERSON%');
+select pg_temp.expect_ok('dsr: the config role writes a person and a request about it',
+    $t$set local role cmd_config; insert into core.business_partner (tenant_id, partner_id, partner_code, partner_kind, created_by, updated_by)
+       values ('11111111-1111-4111-8111-111111111111', 'd0000000-0000-4000-8000-000000000001', 'DSRP1', 'PERSON', 'a', 'a');
+       insert into core.data_subject_request (tenant_id, request_id, partner_id, request_type, received_at, due_date, created_by, updated_by)
+       values ('11111111-1111-4111-8111-111111111111', 'd0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', 'ACCESS', now(), current_date, 'a', 'a')$t$);
+select pg_temp.expect_error('dsr: a request has a known type',
+    $t$set local role cmd_config; insert into core.data_subject_request (tenant_id, partner_id, request_type, received_at, due_date, created_by, updated_by)
+       values ('11111111-1111-4111-8111-111111111111', 'd0000000-0000-4000-8000-000000000001', 'DELETE', now(), current_date, 'a', 'a')$t$, '%check constraint%');
+select pg_temp.expect_error('dsr: a request is never deleted',
+    $t$delete from core.data_subject_request where request_id = 'd0000000-0000-4000-8000-000000000002'$t$, '%no hard delete%');
+select pg_temp.expect_error('dsr: a closed request does not change',
+    $t$set local role cmd_config; update core.data_subject_request set status = 'IN_PROGRESS', due_date = current_date + 1 where request_id = 'd0000000-0000-4000-8000-000000000002'; update core.data_subject_request set status = 'COMPLETED' where request_id = 'd0000000-0000-4000-8000-000000000002'; update core.data_subject_request set status = 'IN_PROGRESS' where request_id = 'd0000000-0000-4000-8000-000000000002'$t$, '%closed request%');
+select pg_temp.expect_error('dsr: the post role cannot write a request',
+    $t$set local role cmd_post; insert into core.data_subject_request (tenant_id, partner_id, request_type, received_at, due_date, created_by, updated_by)
+       values ('11111111-1111-4111-8111-111111111111', gen_random_uuid(), 'ACCESS', now(), current_date, 'a', 'a')$t$, 'permission denied%');
+select pg_temp.expect_error('dsr: the retention role cannot change a request',
+    $t$set local role cmd_retention; update core.data_subject_request set status = 'WITHDRAWN'$t$, 'permission denied%');
+select pg_temp.expect_error('dsr: the type of a request cannot change, as the column has no grant',
+    $t$set local role cmd_config; update core.data_subject_request set request_type = 'ACCESS'$t$, 'permission denied%');
+select pg_temp.expect_error('dsr: only the config role writes the restriction of a partner',
+    $t$set local role cmd_post; update core.business_partner set restriction_status = 'RESTRICTED'$t$, 'permission denied%');
+select pg_temp.expect_error('dsr: the retention role does not write the restriction of a partner',
+    $t$set local role cmd_retention; update core.business_partner set restriction_status = 'NONE'$t$, 'permission denied%');
+select set_config('app.tenant_id', '99999999-9999-4999-8999-999999999999', false);
+select pg_temp.expect_count('dsr: tenant B sees none of the requests of A',
+    $t$select pg_temp.count_as('cmd_read', 'select count(*) from core.data_subject_request')$t$, 0);
+select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
+
         -- Result
         -- ---------------------------------------------------------------------------------------------------------
         select name, case when ok then 'PASS' else 'FAIL' end as result, detail from test_result order by seq;

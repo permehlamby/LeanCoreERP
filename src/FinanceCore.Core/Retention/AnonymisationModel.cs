@@ -8,7 +8,7 @@ public sealed record AnonymisationRunRequest(string? Mode = null, Guid? CompanyI
 
 public sealed record AnonymisationRunResult(
     Guid RunId, string RunType, string Mode, string Status, int SnapshotsAnonymised, int SkippedHold, int Failed, int ItemCount, bool HasMore,
-    int PartnersAnonymised = 0, int SkippedRetention = 0, int SkippedOpenItems = 0, int SkippedActive = 0);
+    int PartnersAnonymised = 0, int SkippedRetention = 0, int SkippedOpenItems = 0, int SkippedActive = 0, int SkippedRequest = 0);
 
 public static class Anonymisation
 {

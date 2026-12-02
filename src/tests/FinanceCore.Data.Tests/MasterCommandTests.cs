@@ -202,7 +202,7 @@ public class MasterCommandTests
             return ex.MessageText;
         }
         // S columns have no grant, the configuration role cannot anonymise, nobody deletes
-        Assert.Contains("permission denied", await Error(asConfig + "update core.business_partner set restriction_status = 'RESTRICTED' where tenant_id = @t and partner_id = @p"));
+        Assert.Contains("permission denied", await Error(asConfig.Replace("cmd_config", "cmd_post") + "update core.business_partner set restriction_status = 'RESTRICTED' where tenant_id = @t and partner_id = @p"));
         Assert.Contains("permission denied", await Error(asConfig + "update core.business_partner set retention_until = date '2030-01-01' where tenant_id = @t and partner_id = @p"));
         Assert.Contains("only the retention job anonymises", await Error(asConfig + "update core.business_partner set status = 'ANONYMISED' where tenant_id = @t and partner_id = @p"));
         Assert.Contains("no hard delete", await Error("delete from core.business_partner where tenant_id = @t and partner_id = @p"));

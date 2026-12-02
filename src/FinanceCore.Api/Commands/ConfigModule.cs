@@ -76,6 +76,11 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<CreateRetentionRuleVersionRequest, CreatedRetentionRule>("retention-rules:create-version", RetentionRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<RetentionRuleCommands>().CreateVersionAsync(t, c, r, ct));
 
         catalog.Add<AnonymisationRunRequest, AnonymisationRunResult>(Anonymisation.RunCommand, Anonymisation.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<AnonymisationCommands>().RunAsync(t, c, r, ct));
+        catalog.Add<CreateDataSubjectRequest, DataSubjectRequestResult>(DataSubjectRequests.CreateCommand, DataSubjectRequests.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<DataSubjectCommands>().CreateAsync(t, c, r, ct));
+        catalog.Add<UpdateDataSubjectStatusRequest, DataSubjectRequestResult>(DataSubjectRequests.UpdateStatusCommand, DataSubjectRequests.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<DataSubjectCommands>().UpdateStatusAsync(t, c, r, ct));
+        catalog.Add<DecideDataSubjectRequest, DataSubjectRequestResult>(DataSubjectRequests.DecideCommand, DataSubjectRequests.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<DataSubjectCommands>().DecideAsync(t, c, r, ct));
+        catalog.Add<CompleteDataSubjectRequest, DataSubjectRequestResult>(DataSubjectRequests.CompleteCommand, DataSubjectRequests.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<DataSubjectCommands>().CompleteAsync(t, c, r, ct));
+        catalog.Add<WithdrawDataSubjectRequest, DataSubjectRequestResult>(DataSubjectRequests.WithdrawCommand, DataSubjectRequests.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<DataSubjectCommands>().WithdrawAsync(t, c, r, ct));
         catalog.Add<PlaceLegalHoldRequest, LegalHoldResult>(LegalHolds.PlaceCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().PlaceAsync(t, c, r, ct));
         catalog.Add<AddLegalHoldDocumentsRequest, LegalHoldResult>(LegalHolds.AddDocumentsCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().AddDocumentsAsync(t, c, r, ct));
         catalog.Add<ReleaseLegalHoldRequest, LegalHoldResult>(LegalHolds.ReleaseCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().ReleaseAsync(t, c, r, ct));

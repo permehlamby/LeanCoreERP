@@ -44,7 +44,7 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
 
             // an earlier run with this key: the same request replays, another one is a reuse of the key
             await using (var cmd = tx.Command(
-                "select run_id, run_type, mode, status, scope::text, snapshots_anonymised, skipped_hold, failed, partners_anonymised, skipped_retention, skipped_open_items, (select count(*) from core.anonymisation_run_item a where a.tenant_id = r.tenant_id and a.run_id = r.run_id and a.outcome = 'SKIPPED_ACTIVE'), (select count(*) from core.anonymisation_run_item i where i.tenant_id = r.tenant_id and i.run_id = r.run_id) " +
+                "select run_id, run_type, mode, status, scope::text, snapshots_anonymised, skipped_hold, failed, partners_anonymised, skipped_retention, skipped_open_items, (select count(*) from core.anonymisation_run_item a where a.tenant_id = r.tenant_id and a.run_id = r.run_id and a.outcome = 'SKIPPED_ACTIVE'), (select count(*) from core.anonymisation_run_item q where q.tenant_id = r.tenant_id and q.run_id = r.run_id and q.outcome = 'SKIPPED_REQUEST'), (select count(*) from core.anonymisation_run_item i where i.tenant_id = r.tenant_id and i.run_id = r.run_id) " +
                 "from core.anonymisation_run r where tenant_id = @t and idempotency_key = @k"))
             {
                 cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("k", ctx.IdempotencyKey);
@@ -55,8 +55,8 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
                     if (r.GetString(2) != mode || !SameScope(a.RootElement, b.RootElement))
                         return Reject(Error("IDEMPOTENCY.KEY_REUSED_DIFFERENT_REQUEST", "P1", "idempotency_key"));
                     return CommandResult<AnonymisationRunResult>.Ok(
-                        new AnonymisationRunResult(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), (int)r.GetInt64(12), false,
-                            r.GetInt32(8), r.GetInt32(9), r.GetInt32(10), (int)r.GetInt64(11)),
+                        new AnonymisationRunResult(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), (int)r.GetInt64(13), false,
+                            r.GetInt32(8), r.GetInt32(9), r.GetInt32(10), (int)r.GetInt64(11), (int)r.GetInt64(12)),
                         Guid.Empty, replay: true);
                 }
             }
@@ -97,7 +97,7 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
                 }), ct);
             await tx.CommitAsync(ct);
             return CommandResult<AnonymisationRunResult>.Ok(
-                new AnonymisationRunResult(runId, runType, mode, "COMPLETE", state.Anonymised, state.Held, 0, state.Items - 1, more, state.Partners, state.SkippedRetention, state.SkippedOpen, state.SkippedActive), Guid.Empty);
+                new AnonymisationRunResult(runId, runType, mode, "COMPLETE", state.Anonymised, state.Held, 0, state.Items - 1, more, state.Partners, state.SkippedRetention, state.SkippedOpen, state.SkippedActive, state.SkippedRequest), Guid.Empty);
         });
     }
 
@@ -122,6 +122,7 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
         public int SkippedRetention { get; set; }
         public int SkippedOpen { get; set; }
         public int SkippedActive { get; set; }
+        public int SkippedRequest { get; set; }
         public byte[] Fingerprint { get; init; } = [];
         /// <summary>The command log row of the run, written when the first partner is anonymised: the master change log refers to it.</summary>
         public Guid? LogId { get; set; }
@@ -255,7 +256,7 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
 
     private static async Task<bool> PartnersAsync(RunState st, Guid? company, DateOnly today, CancellationToken ct)
     {
-        var rows = new List<(Guid Partner, string Status, string Kind, DateOnly? Stored, DateOnly? Recomputed, bool Held, bool Open)>();
+        var rows = new List<(Guid Partner, string Status, string Kind, DateOnly? Stored, DateOnly? Recomputed, bool Held, bool Open, bool Request)>();
         await using (var cmd = st.Tx.Command(
             "select p.partner_id, p.status, p.partner_kind, p.retention_until, " +
             "greatest(p.retention_floor, " +
@@ -269,7 +270,8 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
             " or exists (select 1 from core.sales_order o join core.sales_order_line l on l.tenant_id = o.tenant_id and l.company_id = o.company_id and l.sales_order_id = o.sales_order_id " +
             "            where o.tenant_id = p.tenant_id and o.customer_partner_id = p.partner_id and l.line_status = 'OPEN') " +
             " or exists (select 1 from core.purchase_order o join core.purchase_order_line l on l.tenant_id = o.tenant_id and l.company_id = o.company_id and l.purchase_order_id = o.purchase_order_id " +
-            "            where o.tenant_id = p.tenant_id and o.supplier_partner_id = p.partner_id and l.line_status = 'OPEN')) as open_items " +
+            "            where o.tenant_id = p.tenant_id and o.supplier_partner_id = p.partner_id and l.line_status = 'OPEN')) as open_items, " +
+            "exists (select 1 from core.data_subject_request d where d.tenant_id = p.tenant_id and d.partner_id = p.partner_id and d.status in ('RECEIVED', 'IN_PROGRESS') and d.request_type <> 'ERASURE') as blocked_request " +
             "from core.business_partner p where p.tenant_id = @t and p.status <> 'ANONYMISED' " +
             "and (p.status = 'BLOCKED' or (p.retention_until is not null and p.retention_until < @today)) " +
             "and (@c::uuid is null or exists (select 1 from core.partner_company_relation r where r.tenant_id = p.tenant_id and r.partner_id = p.partner_id and r.company_id = @c)) " +
@@ -279,7 +281,7 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
             cmd.Parameters.Add(new NpgsqlParameter("c", NpgsqlDbType.Uuid) { Value = (object?)company ?? DBNull.Value });
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
-                rows.Add((r.GetGuid(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetFieldValue<DateOnly>(3), r.IsDBNull(4) ? null : r.GetFieldValue<DateOnly>(4), r.GetBoolean(5), r.GetBoolean(6)));
+                rows.Add((r.GetGuid(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetFieldValue<DateOnly>(3), r.IsDBNull(4) ? null : r.GetFieldValue<DateOnly>(4), r.GetBoolean(5), r.GetBoolean(6), r.GetBoolean(7)));
         }
         bool more = rows.Count > Anonymisation.MaxCandidatesPerClass;
         foreach (var row in rows.Take(Anonymisation.MaxCandidatesPerClass))
@@ -304,6 +306,7 @@ public sealed class AnonymisationCommands(NpgsqlDataSource source)
             if (row.Recomputed is { } until && until >= today) { await ItemAsync(st, "PARTNER", key, null, groups, "SKIPPED_RETENTION", "RETENTION_NOT_PASSED", ct); st.SkippedRetention++; continue; }
             if (row.Held) { await ItemAsync(st, "PARTNER", key, null, groups, "SKIPPED_HOLD", "LEGAL_HOLD", ct); st.Held++; continue; }
             if (row.Open) { await ItemAsync(st, "PARTNER", key, null, groups, "SKIPPED_OPEN_ITEMS", "OPEN_ITEMS_OR_ORDERS", ct); st.SkippedOpen++; continue; }
+            if (row.Request) { await ItemAsync(st, "PARTNER", key, null, groups, "SKIPPED_REQUEST", "DATA_SUBJECT_REQUEST_OPEN", ct); st.SkippedRequest++; continue; }
 
             if (st.Execute) await AnonymisePartnerAsync(st, row.Partner, row.Kind == "PERSON", ct);
             await ItemAsync(st, "PARTNER", key, null, groups, "ANONYMISED", null, ct);

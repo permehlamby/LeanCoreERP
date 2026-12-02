@@ -523,7 +523,7 @@ Platform-level operations (`tenant-deletions:execute`, `tenants:suspend`, `tenan
 | `sales-orders:change-line-dates`, `purchase-orders:change-line-dates` | `sales.order` / `purchase.order` for `requested_date`, `order.promise` for `confirmed_date` (16, 5.2) |
 | `retention-rules:create-version`, `retention:extend`, `anonymisation:run` | `retention.manage`. `anonymisation:run` is built for the snapshots (F-IMPL-131, 07, 13.2ck) |
 | `legal-holds:*` | `hold.manage`. Built (F-IMPL-130, 07, 13.2cj): `legal-holds:place`, `legal-holds:add-documents`, `legal-holds:release` |
-| `data-subject-requests:*` | `dsr.manage` |
+| `data-subject-requests:*` | `dsr.manage`. Built (F-IMPL-133, 07, 13.2cm): `data-subject-requests:create`, `data-subject-requests:update-status`, `data-subject-requests:decide`, `data-subject-requests:complete`, `data-subject-requests:withdraw` |
 | `exports:request`, `exports:get-download-links` | The `export.*` permission of the export type (12, 7.1) |
 | `exports:get`, `exports:list` | `read.audit` |
 | `exports:cancel` | `export.manage` |
