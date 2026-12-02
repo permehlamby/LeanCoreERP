@@ -1159,6 +1159,69 @@ select pg_temp.expect_error('new tables: tenant B cannot insert a group account 
        values ('11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333302', 'GX', 'Other', 'ASSET', 't', 't')$t$, '%row-level security%');
 select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
 
+-- ---------------------------------------------------------------------------------------------------------
+-- 0070 the anchor job role and the head lock function (F-IMPL-127, 02, 9.5)
+-- ---------------------------------------------------------------------------------------------------------
+select pg_temp.expect_count('anchors: the role cmd_anchor exists and the job login role is a member of it',
+    $t$select count(*) from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles u on u.oid = m.member where r.rolname = 'cmd_anchor' and u.rolname = 'core_job'$t$, 1);
+select pg_temp.expect_count('anchors: the job role updates the five S columns of chain_anchor and nothing else, inserts and deletes no anchor',
+    $t$select (has_column_privilege('cmd_anchor', 'core.chain_anchor', 'anchor_state', 'update') and has_column_privilege('cmd_anchor', 'core.chain_anchor', 'timestamp_token', 'update')
+       and has_column_privilege('cmd_anchor', 'core.chain_anchor', 'tsa_id', 'update') and has_column_privilege('cmd_anchor', 'core.chain_anchor', 'stamped_at', 'update')
+       and has_column_privilege('cmd_anchor', 'core.chain_anchor', 'anchor_ref', 'update'))::int
+       + (has_column_privilege('cmd_anchor', 'core.chain_anchor', 'row_hash', 'update') or has_column_privilege('cmd_anchor', 'core.chain_anchor', 'anchor_digest', 'update')
+       or has_column_privilege('cmd_anchor', 'core.chain_anchor', 'chain_seq', 'update') or has_column_privilege('cmd_anchor', 'core.chain_anchor', 'anchored_at', 'update')
+       or has_column_privilege('cmd_anchor', 'core.chain_anchor', 'chain_type', 'update') or has_table_privilege('cmd_anchor', 'core.chain_anchor', 'insert')
+       or has_table_privilege('cmd_anchor', 'core.chain_anchor', 'delete'))::int$t$, 1);
+select pg_temp.expect_count('anchors: no other command role can set a timestamp token',
+    $t$select count(*) from pg_roles where rolname like 'cmd\_%' and rolname <> 'cmd_anchor' and has_column_privilege(rolname, 'core.chain_anchor', 'timestamp_token', 'update')$t$, 0);
+select pg_temp.expect_count('anchors: the job role writes the outbox and moves no chain, no document and no number',
+    $t$select (has_table_privilege('cmd_anchor', 'core.outbox_event', 'insert') and has_column_privilege('cmd_anchor', 'core.outbox_head', 'last_position', 'update'))::int
+       + (has_table_privilege('cmd_anchor', 'core.journal_document', 'insert') or has_table_privilege('cmd_anchor', 'core.command_log', 'insert')
+       or has_table_privilege('cmd_anchor', 'core.chain_head', 'insert') or has_column_privilege('cmd_anchor', 'core.chain_head', 'last_seq', 'update')
+       or has_column_privilege('cmd_anchor', 'core.number_range_counter', 'last_number', 'update'))::int$t$, 1);
+select pg_temp.expect_count('anchors: lock_all_heads_share is security definer with a fixed search path',
+    $t$select count(*) from pg_proc p where p.proname = 'lock_all_heads_share' and p.pronamespace = 'core'::regnamespace and p.prosecdef
+       and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')$t$, 1);
+select pg_temp.expect_count('anchors: only the closing role may call lock_all_heads_share',
+    $t$select (has_function_privilege('cmd_closing', 'core.lock_all_heads_share(uuid)', 'execute'))::int
+       + (select count(*) from pg_roles where rolname in ('cmd_read', 'cmd_config', 'cmd_post', 'cmd_period', 'cmd_clearing', 'cmd_anchor', 'cmd_retention')
+          and has_function_privilege(rolname, 'core.lock_all_heads_share(uuid)', 'execute'))$t$, 1);
+select pg_temp.expect_ok('anchors: the closing role share-locks all heads of a company',
+    $t$set local role cmd_closing; select core.lock_all_heads_share('22222222-2222-4222-8222-222222222201')$t$);
+select pg_temp.expect_error('anchors: the read role cannot call lock_all_heads_share',
+    $t$set local role cmd_read; select core.lock_all_heads_share('22222222-2222-4222-8222-222222222201')$t$, 'permission denied%');
+select pg_temp.expect_ok('anchors: the closing role writes an anchor request (PENDING)',
+    $t$set local role cmd_closing; insert into core.chain_anchor (tenant_id, anchor_id, company_id, chain_type, scope_key, chain_seq, row_hash, anchored_at, anchor_digest)
+       values ('11111111-1111-4111-8111-111111111111', 'a0000000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222201', 'CLEARING', '', 900001,
+       decode(repeat('ab', 32), 'hex'), now(), decode(repeat('cd', 32), 'hex')),
+       ('11111111-1111-4111-8111-111111111111', 'a0000000-0000-4000-8000-000000000002', '22222222-2222-4222-8222-222222222201', 'CLEARING', '', 900002,
+       decode(repeat('ab', 32), 'hex'), now(), decode(repeat('cd', 32), 'hex'))$t$);
+select pg_temp.expect_error('anchors: a STAMPED anchor needs token, authority and time',
+    $t$set local role cmd_closing; insert into core.chain_anchor (tenant_id, company_id, chain_type, scope_key, chain_seq, row_hash, anchored_at, anchor_digest, anchor_state)
+       values ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222201', 'CLEARING', '', 900003, decode(repeat('ab', 32), 'hex'), now(), decode(repeat('cd', 32), 'hex'), 'STAMPED')$t$,
+    '%check constraint%');
+select pg_temp.expect_error('anchors: the closing role cannot stamp an anchor',
+    $t$set local role cmd_closing; update core.chain_anchor set anchor_state = 'STAMPED', timestamp_token = '\x01', tsa_id = 't', stamped_at = now() where anchor_id = 'a0000000-0000-4000-8000-000000000001'$t$,
+    'permission denied%');
+select pg_temp.expect_error('anchors: the job role cannot change the anchored hash',
+    $t$set local role cmd_anchor; update core.chain_anchor set row_hash = decode(repeat('ee', 32), 'hex') where anchor_id = 'a0000000-0000-4000-8000-000000000001'$t$,
+    'permission denied%');
+select pg_temp.expect_ok('anchors: the job role stamps a PENDING anchor',
+    $t$set local role cmd_anchor; update core.chain_anchor set anchor_state = 'STAMPED', timestamp_token = '\x01', tsa_id = 'test-tsa', stamped_at = now() where anchor_id = 'a0000000-0000-4000-8000-000000000001'$t$);
+select pg_temp.expect_error('anchors: a stamped anchor cannot be stamped again',
+    $t$set local role cmd_anchor; update core.chain_anchor set timestamp_token = '\x02' where anchor_id = 'a0000000-0000-4000-8000-000000000001'$t$,
+    '%PENDING to STAMPED%');
+select pg_temp.expect_error('anchors: an anchor cannot be deleted',
+    $t$delete from core.chain_anchor where anchor_id = 'a0000000-0000-4000-8000-000000000002'$t$, '%no hard delete%');
+select set_config('app.tenant_id', '99999999-9999-4999-8999-999999999999', false);
+select pg_temp.expect_count('anchors: tenant B sees none of A''s anchors and the job role stamps none of them',
+    $t$select pg_temp.count_as('cmd_read', 'select count(*) from core.chain_anchor')
+       + pg_temp.count_as('cmd_anchor', $q$with u as (update core.chain_anchor set anchor_state = 'STAMPED', timestamp_token = '\x01', tsa_id = 'x', stamped_at = now()
+         where anchor_id = 'a0000000-0000-4000-8000-000000000002' returning 1) select count(*) from u$q$)$t$, 0);
+select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
+select pg_temp.expect_count('anchors: the anchor of tenant A is still PENDING after that',
+    $t$select pg_temp.count_as('cmd_anchor', $q$select count(*) from core.chain_anchor where anchor_id = 'a0000000-0000-4000-8000-000000000002' and anchor_state = 'PENDING'$q$)$t$, 1);
+
         -- Result
         -- ---------------------------------------------------------------------------------------------------------
         select name, case when ok then 'PASS' else 'FAIL' end as result, detail from test_result order by seq;
