@@ -56,6 +56,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         public decimal Consumed { get; set; }
         public Guid? Warehouse { get; set; }
         public Guid? Location { get; set; }
+        public AdjKey? Key { get; set; }
         public bool Direct => Receipt?.Direct == true;
         public bool Dropship => Receipt?.Dropship == true;
         public Guid? ReceiptId { get; } = receiptId;
@@ -339,6 +340,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         // the receipt value R of every link, from the GR/IR items as they stand now (read again under the locks, in the callbacks below), and the difference to the invoice value (7.2)
         var plan = new MatchPlan();
         var costRead = new Dictionary<Guid, (decimal Qty, decimal Value)>();
+        var keyedCost = new Dictionary<(Guid, Guid?, Guid?), (decimal Qty, decimal Value)>();
         int lcScale = await ScaleOfAsync(tx, currency, ct);
         // a part that waits for its receipt in a foreign currency (11, 7.2): its local value at the rate of the invoice date; it stays open on the GR/IR debit and the receipt later covers it
         if (currency != company.LocalCurrency && work.Any(w => w.Stock && w.Links.Any(k => k.Receipt is null)))
@@ -380,8 +382,14 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                     if (k.Diff == 0m) continue;
                     // a dropship match has no stock: the whole difference is cost of goods sold (7.2, the dropship part)
                     if (k.Dropship) { k.OnHand = 0m; k.Consumed = k.Diff; k.ConsumedLc = k.DiffLc; continue; }
-                    if (!costRead.TryGetValue(w.Line.ItemId, out var cs)) costRead[w.Line.ItemId] = cs = await CostBalanceAsync(tx, tenantId, companyId, w.Line.ItemId, ct);
-                    decimal onHandQuantity = Math.Min(k.BaseQuantity, cs.Qty);
+                    var keyed = await KeyedMovementAsync(tx, tenantId, companyId, w.Line.ItemId, k.Receipt!, keyedCost, ct);
+                    decimal onHandQuantity;
+                    if (keyed is { } kk) { onHandQuantity = Math.Min(k.BaseQuantity, kk.OnHandQuantity); k.Key = kk.Key; (k.Warehouse, k.Location) = (kk.Warehouse, kk.Location); }
+                    else
+                    {
+                        if (!costRead.TryGetValue(w.Line.ItemId, out var cs)) costRead[w.Line.ItemId] = cs = await CostBalanceAsync(tx, tenantId, companyId, w.Line.ItemId, ct);
+                        onHandQuantity = Math.Min(k.BaseQuantity, cs.Qty);
+                    }
                     k.OnHand = Math.Round(k.Diff * onHandQuantity / k.BaseQuantity, lcScale, MidpointRounding.AwayFromZero);
                     k.Consumed = k.Diff - k.OnHand;
                     k.OnHandLc = ToLocal(k.OnHand); k.ConsumedLc = ToLocal(k.Consumed);
@@ -497,8 +505,8 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             RejectPartialDeduction(facts, restricted);
             byte[] link = DigestOf(facts);
             if (stockId is null) return link;
-            var adjustments = work.Where(x => x.Matched).SelectMany(w => w.Links.Where(k => k.OnHand != 0m).Select(k => new AdjItem(w.Line.ItemId, k.Warehouse!.Value, k.Location, k.OnHandLc, w.Input.LineRef, k.OnHand))).ToList();
-            stockDraft = await PrepareStockAsync(tx, tenantId, companyId, ctx, stockId.Value, journalId, req.InvoiceDate, postingDate, currency, adjustments, costRead, link, ct);
+            var adjustments = work.Where(x => x.Matched).SelectMany(w => w.Links.Where(k => k.OnHand != 0m).Select(k => new AdjItem(w.Line.ItemId, k.Warehouse!.Value, k.Location, k.OnHandLc, w.Input.LineRef, k.OnHand, k.Key))).ToList();
+            stockDraft = await PrepareStockAsync(tx, tenantId, companyId, ctx, stockId.Value, journalId, req.InvoiceDate, postingDate, currency, adjustments, costRead, link, ct, keyedCost: keyedCost);
             return CombinedDigest(link, stockDraft.RowHash);
         }
 

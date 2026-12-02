@@ -813,6 +813,14 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 3.8 and 11,
 2. **Errors.** `INVENTORY.TRACKING_REQUIRED` for a tracked item without tracking, `SCHEMA.INVALID_VALUE` for tracking on an untracked item, `CONFIG.INVALID_REFERENCE` for an unknown lot on a delivery, all from the stock engine.
 3. **Not built.** Returns of tracked lines (`sales-returns:post`, `purchase-returns:post`), tracked lines in dropship, and reservations of tracked items from the order flows (`auto_reserve` skips them).
 
+### 13.2cq Price differences of FIFO items, lots and warehouse cost keys (F-IMPL-137, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 10, 4.3, 5.6, 6.6 and 11, 7.2.
+
+1. **Built.** Migration 0075 (the posting and clearing roles may write `stock_layer_adjustment`). `purchase-invoices:post` finds the movement of the receipt line it matches and reads its cost key: lot, cost warehouse and, for a FIFO item, the layer of that line. The on-hand part of a difference is the share of the matched quantity that is still on hand: for FIFO the quantity left in the layer of the receipt line, otherwise the quantity of the cost key of that lot or warehouse. The `COST_ADJUST` movement carries `tracking_id` and `cost_warehouse_id` and raises that cost key, and a FIFO layer takes the value through `stock_layer_adjustment`. The rest goes to COGS as before.
+2. **Plain key unchanged.** An item at moving average without lot and without cost scope WAREHOUSE follows the first slice exactly.
+3. **Not built.** Credit notes (`purchase-credit-notes:post`) and the reversal of an invoice (`purchase-invoices:reverse`) for such items still stop with `LIMIT.STOCK_COST_ADJUSTMENT_KEY_NOT_BUILT` when they would adjust a FIFO, lot or warehouse key.
+
 ### 13.2co The ledger, valuation and lot trace reads (F-IMPL-135, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 10, 6.3 and 8.
@@ -1111,7 +1119,7 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 4.3, 5.3 an
 
 1. **Built.** Migration 0059: `stock_cost_layer`, `stock_layer_consumption`, `stock_layer_adjustment`. Layers in the engine, the movement digest over the consumption rows, reversal and verification of layers.
 2. **Choices.** One layer per creating movement line, so a FIFO transfer under the cost scope WAREHOUSE has an IN line per consumed layer.
-3. **Not built.** `receipt_legacy_ref`, FIFO price differences of purchase invoices.
+3. **Not built.** `receipt_legacy_ref`, FIFO price differences of purchase invoices (built for the invoice itself in 13.2cq).
 
 ### 13.2bd The stock engine: tracking, negative stock, transfers (F-IMPL-96, 2026-11-26)
 

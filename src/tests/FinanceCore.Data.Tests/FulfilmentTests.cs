@@ -3027,4 +3027,68 @@ public class FulfilmentTests
         Assert.Equal(0m, (await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr3", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"))).Value!.OnHandQuantity);
         await VerifyChainsAsync(s, "LEDGER", "FULFILMENT", "STOCK");
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task APriceDifferenceOfAFifoItemGoesIntoTheLayerThatIsStillOnHand()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        await t.ExecuteAsync("update core.item_company set valuation_method = 'FIFO' where tenant_id = @t and item_id = @i", ("i", s.Item));
+        var po = await DomesticPurchaseOrderAsync(s, "po", 100, 10);
+        var first = await ReceiveAsync(s, "r1", po, 50);
+        var second = await ReceiveAsync(s, "r2", po, 50, "2026-03-11");
+
+        // 60 are sold: the first layer is gone and 10 of the second are consumed
+        var so = await SalesOrderAsync(s, "so", GoodsLine(s, 60, 25));
+        Assert.Equal(CommandStatus.Ok, (await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d1", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 13), [new("D1", so.OrderId, 1, 60, "C62")]))).Status);
+
+        // the first 50 at 11 match the first receipt, which is all consumed: 50 more goes to COGS and nothing into a layer
+        var a = await PostPurchaseInvoice(s, "i1", "SI-1", 687.5m, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 50, 11, 550, pur.Code, 137.5m));
+        Assert.True(a.Status == CommandStatus.Ok, Describe(a));
+        Assert.Equal((0m, 50m), (await SumOfAsync(s, a.Value!.JournalDocumentId, s.Inventory), await SumOfAsync(s, a.Value.JournalDocumentId, s.Cogs)));
+        Assert.Equal(0L, await t.ScalarAsync<long>("select count(*) from core.stock_layer_adjustment where tenant_id = @t"));
+
+        // the next 50 at 11 match the second receipt, of which 40 are on hand: 40 into the layer, 10 to COGS
+        var b = await PostPurchaseInvoice(s, "i2", "SI-2", 687.5m, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 50, 11, 550, pur.Code, 137.5m));
+        Assert.True(b.Status == CommandStatus.Ok, Describe(b));
+        Assert.Equal((40m, 10m), (await SumOfAsync(s, b.Value!.JournalDocumentId, s.Inventory), await SumOfAsync(s, b.Value.JournalDocumentId, s.Cogs)));
+        Assert.Equal((40m, second.StockDocumentId), (
+            await t.ScalarAsync<decimal>("select value_lc from core.stock_layer_adjustment where tenant_id = @t"),
+            await t.ScalarAsync<Guid>("select layer_doc_id from core.stock_layer_adjustment where tenant_id = @t")));
+        foreach (string chain in new[] { "LEDGER", "CLEARING", "STOCK" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify));
+        }
+    }
+
+    [Fact]
+    public async Task APriceDifferenceOfALotAdjustsTheCostKeyOfThatLot()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        await t.ExecuteAsync("update core.item set tracking_mode = 'LOT' where tenant_id = @t and item_id = @i", ("i", s.Item));
+        var po = await DomesticPurchaseOrderAsync(s, "po", 100, 10);
+        var received = await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.OrderId, 1, 100, "C62", Tracking: new StockTracking("L-1"))]));
+        Assert.True(received.Status == CommandStatus.Ok, Describe(received));
+        Guid lot = await t.ScalarAsync<Guid>("select tracking_id from core.item_tracking where tenant_id = @t and tracking_no = 'L-1'");
+
+        var r = await PostPurchaseInvoice(s, "i1", "SI-1", 825, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 60, 11, 660, pur.Code, 165));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        Assert.Equal(60m, await SumOfAsync(s, r.Value!.JournalDocumentId, s.Inventory));
+        Assert.Equal((lot, 60m, 1060m, 100m), (
+            await t.ScalarAsync<Guid>($"select tracking_id from core.stock_movement where tenant_id = @t and stock_document_id = '{r.Value.StockDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select value_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{r.Value.StockDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select cost_value_after_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{r.Value.StockDocumentId}'"),
+            await t.ScalarAsync<decimal>($"select cost_qty_after from core.stock_movement where tenant_id = @t and stock_document_id = '{r.Value.StockDocumentId}'")));
+        Assert.Equal(1060m, (await new StockReads(t.App).LedgerAsync(t.TenantId, t.Context("lq", "read.inventory"), new(t.CompanyId, s.Item, TrackingId: lot))).Value!.Rows[^1].CumulativeValueLc);
+        foreach (string chain in new[] { "LEDGER", "CLEARING", "STOCK" })
+        {
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, chain + " " + Describe(verify));
+        }
+    }
 }
