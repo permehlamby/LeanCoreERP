@@ -82,12 +82,12 @@ public class ContractTests
         new StockModule().Register(catalog);
         Assert.Equal("stock.post", catalog.Find("stock-documents:post")?.Permission);
         Assert.Equal("stock.reverse", catalog.Find("stock-documents:reverse")?.Permission);
-        foreach (string name in new[] { "stock-documents:get", "stock-documents:list", "stock-balances:query" }) Assert.Equal("read.inventory", catalog.Find(name)?.Permission);
+        foreach (string name in new[] { "stock-documents:get", "stock-documents:list", "stock-balances:query", "stock-ledgers:query", "stock-valuations:query", "lot-traces:query" }) Assert.Equal("read.inventory", catalog.Find(name)?.Permission);
         foreach (string name in new[] { "reservations:create", "reservations:adjust", "reservations:release" }) Assert.Equal("stock.reserve", catalog.Find(name)?.Permission);
         Assert.Equal("read.inventory", catalog.Find("availability:query")?.Permission);
         foreach (string name in new[] { "landed-costs:allocate", "landed-costs:reverse" }) Assert.Equal("landed_cost.allocate", catalog.Find(name)?.Permission);
         Assert.Equal("write.config", catalog.Find("item-trackings:set-status")?.Permission);
-        Assert.Equal(12, catalog.All.Count);
+        Assert.Equal(15, catalog.All.Count);
     }
 
     [Fact]

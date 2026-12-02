@@ -22,5 +22,8 @@ public sealed class StockModule : ICommandModule
         catalog.Add<ReleaseReservationRequest, ReservationResult>("reservations:release", ReservationRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<ReservationCommands>().ReleaseAsync(t, c, r, ct));
         catalog.Add<AvailabilityRequest, AvailabilityResult>("availability:query", read, (sp, t, c, r, ct) => sp.GetRequiredService<ReservationCommands>().AvailabilityAsync(t, c, r, ct));
         catalog.Add<StockBalancesRequest, StockBalancesResult>("stock-balances:query", read, (sp, t, c, r, ct) => sp.GetRequiredService<StockReads>().BalancesAsync(t, c, r, ct));
+        catalog.Add<StockLedgerRequest, StockLedgerResult>("stock-ledgers:query", read, (sp, t, c, r, ct) => sp.GetRequiredService<StockReads>().LedgerAsync(t, c, r, ct));
+        catalog.Add<StockValuationRequest, StockValuationResult>("stock-valuations:query", read, (sp, t, c, r, ct) => sp.GetRequiredService<StockReads>().ValuationAsync(t, c, r, ct));
+        catalog.Add<LotTraceRequest, LotTraceResult>("lot-traces:query", read, (sp, t, c, r, ct) => sp.GetRequiredService<StockReads>().LotTraceAsync(t, c, r, ct));
     }
 }

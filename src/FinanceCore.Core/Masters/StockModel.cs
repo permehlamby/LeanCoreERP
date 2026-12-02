@@ -92,3 +92,34 @@ public static class StockReversalRules
     public static byte[] Fingerprint(string command, Guid companyId, Guid documentId, string? reason, DateOnly? date) =>
         MasterRules.Fingerprint(command, $"{companyId:D}|{documentId:D}|{reason}|{date:yyyy-MM-dd}");
 }
+
+// ---- stock-ledgers:query, stock-valuations:query, lot-traces:query (10, 8, F-IMPL-135)
+public sealed record StockLedgerRequest(
+    Guid CompanyId, Guid ItemId, DateOnly? DateFrom = null, DateOnly? DateTo = null, Guid? WarehouseId = null, Guid? LocationId = null, Guid? TrackingId = null, int? Limit = null, string? Cursor = null);
+
+/// <summary>One movement with the cumulative sums in the order (posting_date, chain_seq, line_no) and the stored running columns, which belong to processing order and are right only for the present (6.3).</summary>
+public sealed record StockLedgerRow(
+    Guid StockDocumentId, string DocumentNumber, string DocumentType, int LineNo, string MovementType, DateOnly PostingDate, Guid WarehouseId, Guid? LocationId, Guid? TrackingId, string StockStatus,
+    decimal BaseQuantity, decimal ValueLc, decimal CumulativeQuantity, decimal CumulativeValueLc, decimal StockQtyAfter, decimal CostQtyAfter, decimal CostValueAfterLc, string? SourceDocumentRef);
+
+public sealed record StockLedgerResult(Guid ItemId, decimal OpeningQuantity, decimal OpeningValueLc, IReadOnlyList<StockLedgerRow> Rows, ReadPage Page);
+
+public sealed record StockValuationRequest(Guid CompanyId, DateOnly? AsOfDate = null, string? GroupBy = null, Guid? ItemId = null, Guid? WarehouseId = null, Guid? ItemGroupId = null);
+
+public sealed record StockValuationRow(string GroupBy, Guid GroupId, decimal BaseQuantity, decimal ValueLc);
+
+public sealed record InventoryAccountBalance(Guid AccountId, string AccountNo, decimal BalanceLc);
+
+/// <summary>The reconciliation to the general ledger (10, 8): the stock value of the whole company against the balance of the INVENTORY accounts, never narrowed by the filters.</summary>
+public sealed record StockReconciliation(decimal StockValueLc, decimal GlBalanceLc, decimal Difference, IReadOnlyList<InventoryAccountBalance> Accounts);
+
+public sealed record StockValuationResult(DateOnly AsOfDate, string GroupBy, IReadOnlyList<StockValuationRow> Rows, decimal TotalValueLc, StockReconciliation Reconciliation);
+
+public sealed record LotTraceRequest(Guid CompanyId, Guid ItemId, Guid? TrackingId = null, string? TrackingNo = null, string? Direction = null);
+
+public sealed record LotTraceMovement(
+    string Direction, Guid StockDocumentId, string DocumentNumber, string DocumentType, int LineNo, string MovementType, DateOnly PostingDate, Guid WarehouseId, string StockStatus,
+    decimal BaseQuantity, decimal ValueLc, string? SourceDocumentRef, string? SourceLineRef);
+
+public sealed record LotTraceResult(
+    Guid TrackingId, string TrackingNo, string Kind, string Status, DateOnly? ExpiryDate, string? SupplierRef, decimal OnHandQuantity, IReadOnlyList<LotTraceMovement> Movements);

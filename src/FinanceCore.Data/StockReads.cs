@@ -10,9 +10,9 @@ namespace FinanceCore.Data;
 /// <summary>
 /// The stock reads (10, 8, permission read.inventory): stock-documents:get with the include `movements`, stock-documents:list, and stock-balances:query, which sums the base quantity
 /// and the value of the movements up to the posting date (6.3, C1: the running columns are used only by the commands). One repeatable-read transaction of the read role.
-/// Not built: stock-ledgers:query, stock-valuations:query with the reconciliation to the GL, availability and lot traces, the includes journal, layers and integrity.
+/// stock-ledgers:query, stock-valuations:query (with the reconciliation to the GL) and lot-traces:query are in StockReads.Ledgers.cs (F-IMPL-135). Not built: the includes journal, layers and integrity.
 /// </summary>
-public sealed class StockReads(NpgsqlDataSource source)
+public sealed partial class StockReads(NpgsqlDataSource source)
 {
     private static readonly string[] Includes = ["movements"];
 

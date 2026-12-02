@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2co The ledger, valuation and lot trace reads (F-IMPL-135, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 10, 6.3 and 8.
+
+1. **Built.** `stock-ledgers:query` (item, optional warehouse, location and lot, dates, keyset paging), `stock-valuations:query` (group by `ITEM`, `ITEM_GROUP`, `WAREHOUSE`, with the reconciliation to the INVENTORY accounts) and `lot-traces:query` (`direction` `IN` or `OUT`). All sum by posting date and never use the running columns for a past date.
+2. **Reconciliation.** The stock value is the sum of `value_lc` of the whole company up to the date, all stock statuses. The GL side is the sum of `amount_lc` per account of the INVENTORY determinations valid at the date. The filters narrow the rows, not the reconciliation. The difference is zero unless something was posted directly to those accounts.
+3. **Lot trace.** TRANSFER and STATUS movements are shown with the direction of their sign. Quantity on hand is the sum over all statuses and warehouses.
+
 ### 13.2cn The daily anonymisation run (F-IMPL-134, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 12, 4.3 (Q2) and 13.2ck, 13.2cl. No migration.
@@ -1102,7 +1110,7 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 4.3, 5.3 an
 PROPOSED, written down so that spec and code agree. It builds on 10, 3.8, 3.10, 4.2, 5.4 and 6.2.
 
 1. **Built.** Migration 0059: `item_tracking`. Lots and serials, the cost key by lot, the cost scope, negative stock with its settlement, TRANSFER and STATUS_CHANGE, the location types, `item-trackings:set-status` and the reads of lots.
-2. **Not built.** The dimension defaults of 10, 7, `lot-traces:query`, the ledger and valuation reads, tracking in the order flows.
+2. **Not built.** The dimension defaults of 10, 7, tracking in the order flows. The ledger, valuation and lot trace reads are built (13.2co).
 
 ### 13.2bc Extension attributes (F-IMPL-95, 2026-11-26)
 
