@@ -106,7 +106,12 @@ public class AnchorTests
         Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.outbox_event where tenant_id = @t and event_type = 'anchor.stamp_failed' and is_audit and entity_key = @k", ("k", id.ToString("D"))));
 
         authority.Fail = false;
-        AnchorStampResult up = await jobs.StampPendingAsync(t.TenantId, authority);
+        // the backoff: the failed anchor is not tried again at once, and is tried after the wait
+        int callsBefore = authority.Calls;
+        AnchorStampResult waiting = await jobs.StampPendingAsync(t.TenantId, authority);
+        Assert.Equal((0, 0, 1, 1), (waiting.Stamped, waiting.Failed, waiting.StillPending, waiting.Deferred));
+        Assert.Equal(callsBefore, authority.Calls);
+        AnchorStampResult up = await jobs.StampPendingAsync(t.TenantId, authority, now: DateTime.UtcNow.AddHours(1));
         Assert.Equal((1, 0, 0), (up.Stamped, up.Failed, up.StillPending));
         Assert.Equal(("STAMPED", "test-tsa"), (
             await t.ScalarAsync<string>("select anchor_state from core.chain_anchor where tenant_id = @t and anchor_id = @a", ("a", id)),
@@ -153,5 +158,73 @@ public class AnchorTests
             ContentType = request.Content?.Headers.ContentType?.MediaType;
             return Task.FromResult(response);
         }
+    }
+
+    [Fact]
+    public void TheBackoffDoublesFromOneMinuteAndStopsAtSixHours()
+    {
+        Assert.Equal(TimeSpan.Zero, AnchorRules.Backoff(0));
+        Assert.Equal([1d, 2d, 4d, 8d], new[] { 1, 2, 3, 4 }.Select(n => AnchorRules.Backoff(n).TotalMinutes));
+        Assert.Equal(360d, AnchorRules.Backoff(10).TotalMinutes);
+        Assert.Equal(360d, AnchorRules.Backoff(500).TotalMinutes);
+    }
+
+    [Fact]
+    public async Task TheDailyRunAnchorsEveryChainAndStampsOnceADayAndTheNextDayWritesNothingNew()
+    {
+        var t = await WithPostingAsync();
+        var authority = new FakeAuthority();
+        var run = new AnchorRun(t.App);
+        DateOnly day = new(2026, 12, 2);
+
+        AnchorRunResult first = await run.RunAsync(t.TenantId, authority, day);
+        Assert.False(first.Skipped);
+        Assert.Equal(1, first.Companies);
+        Assert.True(first.Created >= 1, "the ledger head is anchored");
+        Assert.Equal(first.Created, first.Stamp.Stamped);
+        Assert.Equal(0, first.Stamp.StillPending);
+        Assert.Equal(first.Created, await t.ScalarAsync<long>("select count(*) from core.chain_anchor where tenant_id = @t and anchor_state = 'STAMPED'"));
+        Assert.Equal(first.Created, await t.ScalarAsync<long>("select count(*) from core.outbox_event where tenant_id = @t and event_type = 'anchor.created' and actor_ref = 'job:anchor-daily'"));
+
+        AnchorRunResult sameDay = await run.RunAsync(t.TenantId, authority, day);
+        Assert.Equal((0, 0), (sameDay.Created, sameDay.Stamp.Stamped));
+
+        AnchorRunResult nextDay = await run.RunAsync(t.TenantId, authority, day.AddDays(1));
+        Assert.Equal(0, nextDay.Created);
+        Assert.Equal(first.Created, nextDay.Unchanged);
+
+        await PostAsync(t, "p2");
+        AnchorRunResult moved = await run.RunAsync(t.TenantId, authority, day.AddDays(2));
+        Assert.Equal(1, moved.Created);
+        Assert.Equal(1, moved.Stamp.Stamped);
+    }
+
+    [Fact]
+    public async Task TheDailyRunLeavesAnAnchorPendingWhenTheAuthorityIsDown()
+    {
+        var t = await WithPostingAsync();
+        var run = await new AnchorRun(t.App).RunAsync(t.TenantId, new FakeAuthority { Fail = true }, new(2026, 12, 2));
+        Assert.Equal(0, run.Stamp.Stamped);
+        Assert.Equal(run.Created, run.Stamp.Failed);
+        Assert.Equal(run.Created, run.Stamp.StillPending);
+    }
+
+    [Fact]
+    public async Task TheCliRunsTheDailyAnchorRunOfATenant()
+    {
+        string tenant = "T" + Guid.NewGuid().ToString("N")[..8];
+        var provisioner = new PlatformProvisioner(TestTenant.AdminSource);
+        async Task<(int, string)> Cli(params string[] args)
+        {
+            var output = new StringWriter();
+            int code = await new FinanceCore.Platform.Cli.PlatformCli(provisioner, output, anchors: new AnchorRun(TestTenant.AdminSource), authorityFactory: (_, _) => new FakeAuthority()).RunAsync(args);
+            return (code, output.ToString());
+        }
+        Assert.Equal(0, (await Cli("tenant", "create", "--code", tenant, "--name", "Anchor cli", "--purpose", "TEST", "--currencies", "DKK")).Item1);
+        var ok = await Cli("anchors", "run", "--tenant", tenant, "--tsa-url", "https://tsa.invalid/", "--day", "2026-12-02");
+        Assert.Equal(0, ok.Item1);
+        Assert.Contains("0 companies: 0 anchors written", ok.Item2);
+        Assert.Equal(2, (await Cli("anchors", "run", "--tenant", tenant)).Item1);                                   // --tsa-url is required
+        Assert.Equal(2, (await Cli("anchors", "run", "--tenant", tenant, "--tsa-url", "ftp://x")).Item1);
     }
 }

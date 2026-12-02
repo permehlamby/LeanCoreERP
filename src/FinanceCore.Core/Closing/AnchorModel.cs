@@ -20,8 +20,11 @@ public interface ITimestampAuthority
     Task<TimestampResponse> StampAsync(byte[] digest, CancellationToken ct);
 }
 
-/// <summary>The result of one run of the stamping job.</summary>
-public sealed record AnchorStampResult(int Stamped, int Failed, int StillPending);
+/// <summary>The result of one run of the stamping job. <c>Deferred</c> are the PENDING anchors that a failed attempt put in the backoff and that were not tried in this run.</summary>
+public sealed record AnchorStampResult(int Stamped, int Failed, int StillPending, int Deferred = 0);
+
+/// <summary>The result of the daily run of one tenant (<c>anchors run</c>): the anchors written, the heads that had not moved, the chain types without a head, and the stamping.</summary>
+public sealed record AnchorRunResult(int Companies, int Created, int Unchanged, int NoChain, AnchorStampResult Stamp, bool Skipped);
 
 public static class AnchorRules
 {
@@ -29,6 +32,11 @@ public static class AnchorRules
     public const string CreateCommand = "anchors:create";
     public const string JobActor = "job:anchor-stamp";
     public const string FailedEvent = "anchor.stamp_failed";
+    public const string DailyActor = "job:anchor-daily";
+
+    /// <summary>The wait after the n-th failed attempt on one anchor (20, 9, retry with exponential backoff): 1, 2, 4 ... minutes, at most 6 hours.</summary>
+    public static TimeSpan Backoff(int failures) =>
+        failures <= 0 ? TimeSpan.Zero : TimeSpan.FromMinutes(Math.Min(360, Math.Pow(2, Math.Min(failures - 1, 9))));
 
     private static readonly FieldSpec[] CreateSpec = [new("company_id", FieldType.Id), new("chain_type", FieldType.Text), new("scope_key", FieldType.Text, true)];
 

@@ -83,8 +83,11 @@ internal static class AnchorChecks
                 {
                     if (a.Token is null || !Rfc3161TimestampToken.TryDecode(a.Token, out Rfc3161TimestampToken? token, out _))
                         problems.Add(new("ANCHOR.TOKEN_INVALID", a.Seq, $"anchor {a.Id:D}: the stored token is not an RFC 3161 token"));
-                    else if (token.TokenInfo.HashAlgorithmId.Value != "2.16.840.1.101.3.4.2.1" || !token.TokenInfo.GetMessageHash().Span.SequenceEqual(a.Digest))
-                        problems.Add(new("ANCHOR.TOKEN_DIGEST_MISMATCH", a.Seq, $"anchor {a.Id:D}: the token does not cover the anchor digest"));
+                    else
+                    {
+                        if (token.TokenInfo.HashAlgorithmId.Value != "2.16.840.1.101.3.4.2.1" || !token.TokenInfo.GetMessageHash().Span.SequenceEqual(a.Digest))
+                            problems.Add(new("ANCHOR.TOKEN_DIGEST_MISMATCH", a.Seq, $"anchor {a.Id:D}: the token does not cover the anchor digest"));
+                    }
                 }
                 else if (now - a.At > TimeSpan.FromHours(deadlineHours))
                     warnings.Add(new("ANCHOR.PENDING_OVERDUE", a.Seq, $"anchor {a.Id:D} has been PENDING for more than {deadlineHours} hours: no external timestamp exists"));

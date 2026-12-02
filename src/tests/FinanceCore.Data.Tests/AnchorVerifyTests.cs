@@ -19,8 +19,16 @@ public class AnchorVerifyTests
     {
         public byte[]? Override;
         public bool Garbage;
+        public bool Tamper;   // a byte of the signature value of a valid token is flipped: the content and its digest are intact, the signature does not verify
         public Task<TimestampResponse> StampAsync(byte[] digest, CancellationToken ct) =>
-            Task.FromResult(new TimestampResponse(Garbage ? [1, 2, 3] : Token(Override ?? digest), "test-tsa"));
+            Task.FromResult(new TimestampResponse(Garbage ? [1, 2, 3] : Tamper ? Tampered(digest) : Token(Override ?? digest), "test-tsa"));
+
+        private static byte[] Tampered(byte[] digest)
+        {
+            byte[] token = Token(digest);
+            token[^100] ^= 0xff;   // inside the signature value
+            return token;
+        }
 
         public static byte[] Token(byte[] digest)
         {
@@ -42,7 +50,7 @@ public class AnchorVerifyTests
             req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.8")], true));
             using X509Certificate2 cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
             var cms = new SignedCms(new ContentInfo(new Oid("1.2.840.113549.1.9.16.1.4"), w.Encode()), false);
-            var signer = new CmsSigner(SubjectIdentifierType.IssuerAndSerialNumber, cert) { DigestAlgorithm = new Oid("2.16.840.1.101.3.4.2.1") };
+            var signer = new CmsSigner(SubjectIdentifierType.IssuerAndSerialNumber, cert) { DigestAlgorithm = new Oid("2.16.840.1.101.3.4.2.1"), IncludeOption = X509IncludeOption.EndCertOnly };
             var ess = new AsnWriter(AsnEncodingRules.DER);
             using (ess.PushSequence()) using (ess.PushSequence()) using (ess.PushSequence()) ess.WriteOctetString(SHA256.HashData(cert.RawData));
             signer.SignedAttributes.Add(new AsnEncodedData(new Oid("1.2.840.113549.1.9.16.2.47"), ess.Encode()));
@@ -143,6 +151,14 @@ public class AnchorVerifyTests
 
         var garbage = await AnchoredAsync(new TokenAuthority { Garbage = true });
         Assert.Equal(["ANCHOR.TOKEN_INVALID"], Codes(await VerifyAsync(garbage)));
+    }
+
+    [Fact]
+    public async Task ATokenWithAFlippedSignatureByteIsNoValidTokenAndBreaksTheChain()
+    {
+        var t = await AnchoredAsync(new TokenAuthority { Tamper = true });
+        var codes = Codes(await VerifyAsync(t));
+        Assert.Equal(["ANCHOR.TOKEN_INVALID"], codes);   // decoding verifies the signature against the certificate that the token carries
     }
 
     [Fact]

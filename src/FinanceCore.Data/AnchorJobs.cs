@@ -18,19 +18,31 @@ public sealed class AnchorJobs(NpgsqlDataSource source)
 
     private static CommandContext Context(string correlation) => new(correlation, correlation, AnchorRules.JobActor, new HashSet<string>(), "JOB");
 
-    /// <summary>Stamps up to <paramref name="max"/> PENDING anchors of the tenant, oldest first. Anchors that are still PENDING afterwards are counted in the result.</summary>
-    public async Task<AnchorStampResult> StampPendingAsync(Guid tenantId, ITimestampAuthority authority, int max = 100, CancellationToken ct = default)
+    /// <summary>
+    /// Stamps up to <paramref name="max"/> PENDING anchors of the tenant, oldest first. A failed attempt puts the anchor in a backoff (AnchorRules.Backoff, counted from the
+    /// anchor.stamp_failed events of the anchor): until it has passed the anchor is not tried and is counted as deferred. Anchors that are still PENDING afterwards are counted
+    /// in the result. <paramref name="now"/> is the clock of the backoff (the time of the failure is the one stored in the event).
+    /// </summary>
+    public async Task<AnchorStampResult> StampPendingAsync(Guid tenantId, ITimestampAuthority authority, int max = 100, DateTime? now = null, CancellationToken ct = default)
     {
+        DateTime clock = now ?? DateTime.UtcNow;
         var pending = new List<Pending>();
-        long total;
+        long total; int deferred = 0;
         await using (TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Anchor, ct: ct))
         {
             await using (var cmd = tx.Command(
-                "select anchor_id, company_id, anchor_digest from core.chain_anchor where tenant_id = @t and anchor_state = 'PENDING' order by anchored_at, anchor_id limit @n"))
+                "select a.anchor_id, a.company_id, a.anchor_digest, f.n, f.last_at from core.chain_anchor a " +
+                "left join lateral (select count(*) as n, max(e.occurred_at) as last_at from core.outbox_event e where e.tenant_id = a.tenant_id and e.event_type = 'anchor.stamp_failed' " +
+                "and e.entity_key = a.anchor_id::text) f on true where a.tenant_id = @t and a.anchor_state = 'PENDING' order by a.anchored_at, a.anchor_id"))
             {
-                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("n", max);
+                cmd.Parameters.AddWithValue("t", tenantId);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
-                while (await r.ReadAsync(ct)) pending.Add(new Pending(r.GetGuid(0), r.GetGuid(1), (byte[])r[2]));
+                while (await r.ReadAsync(ct))
+                {
+                    int failures = (int)r.GetInt64(3);
+                    if (failures > 0 && !r.IsDBNull(4) && DateTime.SpecifyKind(r.GetDateTime(4), DateTimeKind.Utc) + AnchorRules.Backoff(failures) > clock) { deferred++; continue; }
+                    if (pending.Count < max) pending.Add(new Pending(r.GetGuid(0), r.GetGuid(1), (byte[])r[2]));
+                }
             }
             await using var count = tx.Command("select count(*) from core.chain_anchor where tenant_id = @t and anchor_state = 'PENDING'");
             count.Parameters.AddWithValue("t", tenantId);
@@ -63,13 +75,13 @@ public sealed class AnchorJobs(NpgsqlDataSource source)
             else
             {
                 CommandContext ctx = Context("anchor-stamp-" + p.AnchorId.ToString("N"));
-                DateTime now = DateTime.UtcNow;
-                await CommandSupport.WriteOutboxAsync(tx, tenantId, p.CompanyId, ctx, AnchorRules.FailedEvent, "CHAIN_ANCHOR", p.AnchorId.ToString("D"), "STAMP_FAILED", now, isAudit: true, null,
+                DateTime failedAt = DateTime.UtcNow;
+                await CommandSupport.WriteOutboxAsync(tx, tenantId, p.CompanyId, ctx, AnchorRules.FailedEvent, "CHAIN_ANCHOR", p.AnchorId.ToString("D"), "STAMP_FAILED", failedAt, isAudit: true, null,
                     JsonSerializer.Serialize(new Dictionary<string, object?> { ["anchor_state"] = "PENDING", ["error"] = failure!.Length > 300 ? failure[..300] : failure }), ct);
                 await tx.CommitAsync(ct);
                 failed++;
             }
         }
-        return new AnchorStampResult(stamped, failed, (int)Math.Max(0, total - stamped));
+        return new AnchorStampResult(stamped, failed, (int)Math.Max(0, total - stamped), deferred);
     }
 }

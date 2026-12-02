@@ -805,6 +805,15 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2ci The daily anchor run and the retry of the stamping (F-IMPL-129, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 13.2cg and 13.2ch, 02, 9.5 and 20, 9. No migration.
+
+1. **Built.** The daily run (Q7): per ACTIVE company and chain type `anchors:create` with the key of the day under `job:anchor-daily`, then the stamping job. It is started by a scheduler outside the database, `financecore-platform anchors run`. A rehearsal tenant is not anchored externally.
+2. **Built.** The retry of the stamping waits 1, 2, 4 ... minutes after a failure, at most 6 hours, counted from the `anchor.stamp_failed` events. A failed attempt is an audit event (20, 9). The PENDING deadline warning of 13.2ch stays the alert.
+3. **Choices.** The signature of a token is checked by decoding it against the certificate it carries. The chain to a trusted root, revocation data and their storage with the token are not built (object storage, 20, 10). The API has no job host, so the run is a CLI command.
+4. **Open.** A real RFC 3161 authority (procurement, 20, 9), object storage for the certificate chain and the export, the chain check of the certificate.
+
 ### 13.2ch The anchor check of chains:verify (F-IMPL-128, 2026-12-01)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2cg, 02, 9.5 and 06, 7.3. No migration.

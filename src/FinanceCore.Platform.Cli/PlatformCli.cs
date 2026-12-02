@@ -1,3 +1,4 @@
+using FinanceCore.Core.Closing;
 using System.Globalization;
 using System.Security.Cryptography;
 using FinanceCore.Core.Packages;
@@ -10,7 +11,8 @@ namespace FinanceCore.Platform.Cli;
 /// works on the database with the migration role (FINANCECORE_ADMIN_DB) and is not part of the API (ADR-213, 12, 13). Exit code 0 is done, 1 is a
 /// refusal with a stable code, 2 is a usage error.
 /// </summary>
-public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter output, MigrationRunner? migrations = null, CountryPackageApplier? applier = null)
+public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter output, MigrationRunner? migrations = null, CountryPackageApplier? applier = null,
+    AnchorRun? anchors = null, Func<string, string, ITimestampAuthority>? authorityFactory = null)
 {
     public const string Usage = """
         financecore-platform <command> [options]
@@ -32,11 +34,14 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
                           --filing-frequency <MONTHLY|QUARTERLY|HALF_YEARLY> --vat-profile <1-4> --first-fiscal-year-start <yyyy-MM-dd>
                           [--currency <DKK>] [--ec-list-frequency <MONTHLY|QUARTERLY>] [--correction-method <ADJUST_NEXT|SUPPLEMENTARY|REPLACEMENT>]
                           [--include-special-codes] [--pro-rata-rate <pct>] [--estimate-rate <pct>] [--sector-rate <pct>] [--area-rate <pct>]
+          anchors run     --tenant <code> --tsa-url <https://...> [--tsa-id <id>] [--day <yyyy-MM-dd>]
           db status       [--dir <db/migrations>]
           db migrate      [--dir <db/migrations>] [--dry-run]
 
         A PRODUCTION tenant takes signed archives only (--archive-dir). pack and keygen make development keys and archives: a release key lives in a KMS or an HSM (20, 11).
         The database comes from FINANCECORE_ADMIN_DB (a postgresql:// URI or an Npgsql connection string).
+        anchors run is the daily run of the anchors (02, 9.5): the anchor requests of every active company, then the stamping with the RFC 3161 authority at --tsa-url. Run it once a day
+        from a scheduler. A rehearsal tenant is skipped. A second run of the same day writes no new anchors.
         db migrate applies the numbered files of db/migrations that the database has not recorded, once each and in order. The file
         db/dist/finance-core-schema.sql is for an empty database only.
         """;
@@ -62,6 +67,7 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
                 case "package verify": return PackageVerify(options);
                 case "package apply-vat": return await PackageApplyVat(options, flags, ct);
                 case "package list-applied": return await PackageListApplied(options, ct);
+                case "anchors run": return await AnchorsRunCommand(options, ct);
                 case "db status": return await DbStatus(options, ct);
                 case "db migrate": return await DbMigrate(options, flags, ct);
                 default:
@@ -260,6 +266,23 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
         if (versions.Count == 0) output.WriteLine("nothing to apply");
         else output.WriteLine($"{(dry ? "would apply" : "applied")}: {string.Join(", ", versions)}");
         return 0;
+    }
+
+    private async Task<int> AnchorsRunCommand(Dictionary<string, string> o, CancellationToken ct)
+    {
+        AnchorRun run = anchors ?? throw new UsageException("this command needs a database");
+        Guid tenantId = await provisioner.RequireTenantAsync(Req(o, "tenant"), ct);
+        string url = Req(o, "tsa-url");
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("https" or "http")) throw new UsageException("--tsa-url must be an http(s) URL");
+        string id = Opt(o, "tsa-id", uri.Host);
+        DateOnly day = o.TryGetValue("day", out string? d) ? DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture) : DateOnly.FromDateTime(DateTime.UtcNow);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        ITimestampAuthority authority = authorityFactory?.Invoke(url, id) ?? new Rfc3161TimestampAuthority(http, uri, id);
+        AnchorRunResult r = await run.RunAsync(tenantId, authority, day, ct: ct);
+        if (r.Skipped) { output.WriteLine("skipped: a REHEARSAL tenant is not anchored externally"); return 0; }
+        output.WriteLine($"{r.Companies} companies: {r.Created} anchors written, {r.Unchanged} unchanged, {r.NoChain} chain types without a chain; " +
+            $"{r.Stamp.Stamped} stamped, {r.Stamp.Failed} failed, {r.Stamp.Deferred} in backoff, {r.Stamp.StillPending} still pending");
+        return r.Stamp.Failed > 0 ? 1 : 0;
     }
 
     private MigrationRunner Runner() => migrations ?? throw new UsageException("this command needs a database");
