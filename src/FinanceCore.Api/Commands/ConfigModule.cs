@@ -75,6 +75,10 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<AssignAccountRoleRequest, AssignedAccountRole>("account-role-assignments:create", AccountRoleAssigner.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<AccountRoleAssigner>().AssignAsync(t, c, r, ct));
         catalog.Add<CreateRetentionRuleVersionRequest, CreatedRetentionRule>("retention-rules:create-version", RetentionRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<RetentionRuleCommands>().CreateVersionAsync(t, c, r, ct));
 
+        catalog.Add<PlaceLegalHoldRequest, LegalHoldResult>(LegalHolds.PlaceCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().PlaceAsync(t, c, r, ct));
+        catalog.Add<AddLegalHoldDocumentsRequest, LegalHoldResult>(LegalHolds.AddDocumentsCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().AddDocumentsAsync(t, c, r, ct));
+        catalog.Add<ReleaseLegalHoldRequest, LegalHoldResult>(LegalHolds.ReleaseCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().ReleaseAsync(t, c, r, ct));
+
         catalog.Add<OpenFiscalYearRequest, OpenedFiscalYear>("fiscal-years:open", FiscalYearOpener.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<FiscalYearOpener>().OpenAsync(t, c, r, ct));
         catalog.Add<PeriodRef, PeriodStatusChange>("periods:soft-close", PeriodStatusCommands.SoftClosePermission, (sp, t, c, r, ct) => sp.GetRequiredService<PeriodStatusCommands>().SoftCloseAsync(t, c, r, ct));
         catalog.Add<PeriodRef, PeriodStatusChange>("periods:hard-close", PeriodStatusCommands.HardClosePermission, (sp, t, c, r, ct) => sp.GetRequiredService<PeriodStatusCommands>().HardCloseAsync(t, c, r, ct));

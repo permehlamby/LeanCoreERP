@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cj Legal holds (F-IMPL-130, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 12, 2.1, 4.4 and 13. Migration 0071.
+
+1. **Built.** `legal-holds:place`, `legal-holds:add-documents` and `legal-holds:release` (`hold.manage`, role `cmd_config`). A hold has a scope: TENANT (no references), COMPANY (a company), PARTNER (a partner) or DOCUMENT_SET (a company and journal documents of it). Reason, authority and case reference are mandatory, a release needs a reason. Every command is idempotent by key and writes the audit event `legal_hold.changed` (kind PLACED, DOCUMENTS_ADDED or RELEASED, references only) in its transaction.
+2. **Built.** Tables `core.legal_hold` and `core.legal_hold_document`. Only the status and release columns of a hold change, once, ACTIVE to RELEASED. Nothing is deleted, the document rows are append-only and only a DOCUMENT_SET hold that is ACTIVE takes documents of its own company. Errors: `HOLD.NOT_FOUND`, `HOLD.NOT_ACTIVE`, `HOLD.NOT_A_DOCUMENT_SET`.
+3. **Open.** The holds are not read by anything yet: the anonymisation job and the tenant deletion (12, 4.4, 6.3) evaluate them and are the next slices. No reads (`legal-holds:list`, `:get`) are built.
+
 ### 13.2ci The daily anchor run and the retry of the stamping (F-IMPL-129, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 13.2cg and 13.2ch, 02, 9.5 and 20, 9. No migration.

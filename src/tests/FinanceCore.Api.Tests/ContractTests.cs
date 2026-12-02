@@ -329,6 +329,7 @@ public class ContractTests
         "CHAIN.DOCUMENT_WITHOUT_LINES", "NUMBER.GAP", "SYSTEM.FISCAL_YEAR_MISSING",
         "EVENT.ACK_NOT_FORWARD", "EVENT.REWIND_NOT_BACKWARD",   // 15, 5.3 says "only forward" and "backward" without naming a code (F-IMPL-42)
         "ANCHOR.CHAIN_NOT_FOUND",                                // 06, 7.3 has no code for anchors:create of a chain type or ledger without a chain head (F-IMPL-127)
+        "HOLD.NOT_A_DOCUMENT_SET", "HOLD.NOT_ACTIVE", "HOLD.NOT_FOUND",   // 12, 4.4 and 13 describe holds, not these codes (F-IMPL-130)
         "ANCHOR.AHEAD_OF_CHAIN", "ANCHOR.DIGEST_MISMATCH", "ANCHOR.HASH_MISMATCH", "ANCHOR.PENDING_OVERDUE", "ANCHOR.TOKEN_DIGEST_MISMATCH", "ANCHOR.TOKEN_INVALID",   // 02, 9.5 and 06, 7.3 name the kinds (digest mismatch) and the warning, not codes (F-IMPL-128)
         "MIGRATION.ROLLBACK_FAILED",                            // 13, 7 has no code for a document of a rollback that does not reverse (F-IMPL-46)
         "ORDER.ORDER_NOT_OPEN", "ORDER.LINE_NOT_OPEN",           // 11, 4.4 says an order and a line are changed only while open, without naming a code (F-IMPL-49)

@@ -1222,6 +1222,37 @@ select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false
 select pg_temp.expect_count('anchors: the anchor of tenant A is still PENDING after that',
     $t$select pg_temp.count_as('cmd_anchor', $q$select count(*) from core.chain_anchor where anchor_id = 'a0000000-0000-4000-8000-000000000002' and anchor_state = 'PENDING'$q$)$t$, 1);
 
+-- legal holds (0071, F-IMPL-130)
+select pg_temp.expect_ok('holds: the config role places a COMPANY hold',
+    $t$set local role cmd_config; insert into core.legal_hold (tenant_id, hold_id, scope, company_id, reason, authority, case_reference, placed_by)
+       values ('11111111-1111-4111-8111-111111111111', 'b0000000-0000-4000-8000-000000000001', 'COMPANY', '22222222-2222-4222-8222-222222222201', 'r', 'a', 'c', 'test')$t$);
+select pg_temp.expect_error('holds: a TENANT hold with a company breaks the scope shape',
+    $t$set local role cmd_config; insert into core.legal_hold (tenant_id, scope, company_id, reason, authority, case_reference, placed_by)
+       values ('11111111-1111-4111-8111-111111111111', 'TENANT', '22222222-2222-4222-8222-222222222201', 'r', 'a', 'c', 'test')$t$, '%check constraint%');
+select pg_temp.expect_error('holds: a hold that is not a known scope is refused',
+    $t$set local role cmd_config; insert into core.legal_hold (tenant_id, scope, reason, authority, case_reference, placed_by)
+       values ('11111111-1111-4111-8111-111111111111', 'WHOLE', 'r', 'a', 'c', 'test')$t$, '%check constraint%');
+select pg_temp.expect_error('holds: the post role cannot place a hold',
+    $t$set local role cmd_post; insert into core.legal_hold (tenant_id, scope, reason, authority, case_reference, placed_by)
+       values ('11111111-1111-4111-8111-111111111111', 'TENANT', 'r', 'a', 'c', 'test')$t$, 'permission denied%');
+select pg_temp.expect_error('holds: a document set hold takes no document of a company that is not its own, and a COMPANY hold takes no documents',
+    $t$set local role cmd_config; insert into core.legal_hold_document (tenant_id, hold_id, company_id, document_id, added_by)
+       values ('11111111-1111-4111-8111-111111111111', 'b0000000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222201', gen_random_uuid(), 'test')$t$, '%only a DOCUMENT_SET hold%');
+select pg_temp.expect_error('holds: the reason of a hold cannot be changed',
+    $t$set local role cmd_config; update core.legal_hold set reason = 'other' where hold_id = 'b0000000-0000-4000-8000-000000000001'$t$, 'permission denied%');
+select pg_temp.expect_error('holds: a release needs its three columns',
+    $t$set local role cmd_config; update core.legal_hold set status = 'RELEASED' where hold_id = 'b0000000-0000-4000-8000-000000000001'$t$, '%check constraint%');
+select pg_temp.expect_ok('holds: the config role releases a hold',
+    $t$set local role cmd_config; update core.legal_hold set status = 'RELEASED', released_by = 'test', released_at = now(), release_reason = 'done' where hold_id = 'b0000000-0000-4000-8000-000000000001'$t$);
+select pg_temp.expect_error('holds: a released hold cannot be released again or reopened',
+    $t$set local role cmd_config; update core.legal_hold set status = 'ACTIVE', released_by = null, released_at = null, release_reason = null where hold_id = 'b0000000-0000-4000-8000-000000000001'$t$, '%from ACTIVE to RELEASED%');
+select pg_temp.expect_error('holds: a hold cannot be deleted',
+    $t$delete from core.legal_hold where hold_id = 'b0000000-0000-4000-8000-000000000001'$t$, '%no hard delete%');
+select set_config('app.tenant_id', '99999999-9999-4999-8999-999999999999', false);
+select pg_temp.expect_count('holds: tenant B sees none of the holds of A',
+    $t$select pg_temp.count_as('cmd_read', 'select count(*) from core.legal_hold')$t$, 0);
+select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
+
         -- Result
         -- ---------------------------------------------------------------------------------------------------------
         select name, case when ok then 'PASS' else 'FAIL' end as result, detail from test_result order by seq;
