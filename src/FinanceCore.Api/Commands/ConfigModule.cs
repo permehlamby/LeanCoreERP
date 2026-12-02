@@ -75,6 +75,7 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<AssignAccountRoleRequest, AssignedAccountRole>("account-role-assignments:create", AccountRoleAssigner.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<AccountRoleAssigner>().AssignAsync(t, c, r, ct));
         catalog.Add<CreateRetentionRuleVersionRequest, CreatedRetentionRule>("retention-rules:create-version", RetentionRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<RetentionRuleCommands>().CreateVersionAsync(t, c, r, ct));
 
+        catalog.Add<AnonymisationRunRequest, AnonymisationRunResult>(Anonymisation.RunCommand, Anonymisation.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<AnonymisationCommands>().RunAsync(t, c, r, ct));
         catalog.Add<PlaceLegalHoldRequest, LegalHoldResult>(LegalHolds.PlaceCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().PlaceAsync(t, c, r, ct));
         catalog.Add<AddLegalHoldDocumentsRequest, LegalHoldResult>(LegalHolds.AddDocumentsCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().AddDocumentsAsync(t, c, r, ct));
         catalog.Add<ReleaseLegalHoldRequest, LegalHoldResult>(LegalHolds.ReleaseCommand, LegalHolds.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<LegalHoldCommands>().ReleaseAsync(t, c, r, ct));

@@ -216,8 +216,8 @@
             set constraints all immediate;
         end $$;
         select pg_temp.expect_error('snapshot: a document without a legal snapshot is rejected at commit', $t$select pg_temp.post_no_snapshot()$t$, '%has no legal snapshot%');
-        select pg_temp.expect_error('snapshot: a snapshot cannot be updated', $t$update core.document_legal_snapshot set retention_until = date '2099-01-01' where tenant_id = '11111111-1111-4111-8111-111111111111'$t$, '%append-only%');
-        select pg_temp.expect_error('snapshot: a snapshot cannot be deleted', $t$delete from core.document_legal_snapshot$t$, '%append-only%');
+        select pg_temp.expect_error('snapshot: a snapshot cannot be updated', $t$update core.document_legal_snapshot set retention_until = date '2099-01-01' where tenant_id = '11111111-1111-4111-8111-111111111111'$t$, '%only the personal columns%');
+        select pg_temp.expect_error('snapshot: a snapshot cannot be deleted', $t$delete from core.document_legal_snapshot$t$, '%no hard delete%');
         select pg_temp.expect_error('retention rule: a version cannot be updated', $t$update core.retention_rule set retention_years = 99 where tenant_id = '11111111-1111-4111-8111-111111111111'$t$, '%append-only%');
         select pg_temp.expect_error('retention rule: a version cannot be deleted', $t$delete from core.retention_rule$t$, '%append-only%');
         
@@ -1251,6 +1251,38 @@ select pg_temp.expect_error('holds: a hold cannot be deleted',
 select set_config('app.tenant_id', '99999999-9999-4999-8999-999999999999', false);
 select pg_temp.expect_count('holds: tenant B sees none of the holds of A',
     $t$select pg_temp.count_as('cmd_read', 'select count(*) from core.legal_hold')$t$, 0);
+select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
+
+-- anonymisation runs (0072, F-IMPL-131)
+select pg_temp.expect_ok('anonymisation: the retention role writes a run and its item',
+    $t$set local role cmd_retention; insert into core.anonymisation_run (tenant_id, run_id, run_type, mode, idempotency_key, requested_by, correlation_id)
+       values ('11111111-1111-4111-8111-111111111111', 'c0000000-0000-4000-8000-000000000001', 'REQUESTED', 'DRY_RUN', 'sql-run-1', 'test', 'corr');
+       insert into core.anonymisation_run_item (tenant_id, run_id, item_no, entity_type, entity_id, outcome) values ('11111111-1111-4111-8111-111111111111', 'c0000000-0000-4000-8000-000000000001', 1, 'LEGAL_SNAPSHOT', 'x', 'SKIPPED_HOLD')$t$);
+select pg_temp.expect_error('anonymisation: the config role cannot write a run',
+    $t$set local role cmd_config; insert into core.anonymisation_run (tenant_id, run_type, mode, idempotency_key, requested_by, correlation_id)
+       values ('11111111-1111-4111-8111-111111111111', 'REQUESTED', 'DRY_RUN', 'sql-run-2', 'test', 'corr')$t$, 'permission denied%');
+select pg_temp.expect_error('anonymisation: a run key is unique per tenant',
+    $t$set local role cmd_retention; insert into core.anonymisation_run (tenant_id, run_type, mode, idempotency_key, requested_by, correlation_id)
+       values ('11111111-1111-4111-8111-111111111111', 'REQUESTED', 'DRY_RUN', 'sql-run-1', 'test', 'corr')$t$, '%duplicate key%');
+select pg_temp.expect_error('anonymisation: a RUNNING run has no completion time and a finished one has',
+    $t$set local role cmd_retention; update core.anonymisation_run set status = 'COMPLETE' where run_id = 'c0000000-0000-4000-8000-000000000001'$t$, '%check constraint%');
+select pg_temp.expect_ok('anonymisation: the retention role completes the run',
+    $t$set local role cmd_retention; update core.anonymisation_run set status = 'COMPLETE', completed_at = now(), skipped_hold = 1 where run_id = 'c0000000-0000-4000-8000-000000000001'$t$);
+select pg_temp.expect_error('anonymisation: a finished run does not change',
+    $t$set local role cmd_retention; update core.anonymisation_run set skipped_hold = 2 where run_id = 'c0000000-0000-4000-8000-000000000001'$t$, '%finished run%');
+select pg_temp.expect_error('anonymisation: the requester of a run cannot be changed',
+    $t$set local role cmd_retention; update core.anonymisation_run set requested_by = 'other' where run_id = 'c0000000-0000-4000-8000-000000000001'$t$, 'permission denied%');
+select pg_temp.expect_error('anonymisation: an item is append-only',
+    $t$update core.anonymisation_run_item set outcome = 'ANONYMISED' where run_id = 'c0000000-0000-4000-8000-000000000001'$t$, '%'||'%');
+select pg_temp.expect_error('anonymisation: no role updates the legal snapshot but the retention role',
+    $t$set local role cmd_post; update core.document_legal_snapshot set city = null$t$, 'permission denied%');
+select pg_temp.expect_error('anonymisation: the retention role cannot change the country or the partner of a snapshot',
+    $t$set local role cmd_retention; update core.document_legal_snapshot set country_code = 'SE'$t$, 'permission denied%');
+select pg_temp.expect_error('anonymisation: the retention role cannot change the address of an order snapshot beyond the personal columns',
+    $t$set local role cmd_retention; update core.order_address_snapshot set country_code = 'SE'$t$, 'permission denied%');
+select set_config('app.tenant_id', '99999999-9999-4999-8999-999999999999', false);
+select pg_temp.expect_count('anonymisation: tenant B sees none of the runs of A',
+    $t$select pg_temp.count_as('cmd_read', 'select count(*) from core.anonymisation_run') + pg_temp.count_as('cmd_read', 'select count(*) from core.anonymisation_run_item')$t$, 0);
 select set_config('app.tenant_id', '11111111-1111-4111-8111-111111111111', false);
 
         -- Result

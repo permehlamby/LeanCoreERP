@@ -521,7 +521,7 @@ Platform-level operations (`tenant-deletions:execute`, `tenants:suspend`, `tenan
 | `ic-deliveries:post`, `:reverse` | `ic.deliver` (11, 6.1) |
 | `ic-invoices:create`, `:reverse` | `ic.invoice` (11, 6.1) |
 | `sales-orders:change-line-dates`, `purchase-orders:change-line-dates` | `sales.order` / `purchase.order` for `requested_date`, `order.promise` for `confirmed_date` (16, 5.2) |
-| `retention-rules:create-version`, `retention:extend`, `anonymisation:run` | `retention.manage` |
+| `retention-rules:create-version`, `retention:extend`, `anonymisation:run` | `retention.manage`. `anonymisation:run` is built for the snapshots (F-IMPL-131, 07, 13.2ck) |
 | `legal-holds:*` | `hold.manage`. Built (F-IMPL-130, 07, 13.2cj): `legal-holds:place`, `legal-holds:add-documents`, `legal-holds:release` |
 | `data-subject-requests:*` | `dsr.manage` |
 | `exports:request`, `exports:get-download-links` | The `export.*` permission of the export type (12, 7.1) |

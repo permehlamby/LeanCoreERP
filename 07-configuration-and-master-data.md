@@ -805,6 +805,15 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2ck The anonymisation run for snapshots (F-IMPL-131, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 12, 4.3 A, 4.4 and 4.5, and on 13.2cj. Migration 0072.
+
+1. **Built.** `anonymisation:run` (`retention.manage`, role `cmd_retention`) clears the personal columns of the document legal snapshot and the order address snapshot once `retention_until` has passed and no active hold covers the snapshot. Mode DRY_RUN is the default and writes the run, its items and the audit event `retention.applied`, and changes no data. EXECUTE also writes the change log (reason SYSTEM, field names, no values, new value the marker) and one `partner.anonymised` event per snapshot.
+2. **Built.** The retention role has no command log, so the run record carries the idempotency key (unique per tenant). The same request replays the run, another one is `IDEMPOTENCY.KEY_REUSED_DIFFERENT_REQUEST`.
+3. **Choices.** The address snapshot got `anonymised_at` (S) so that a cleared snapshot is told from one that never had data. A DOCUMENT_SET hold does not cover an address snapshot, as it names journal documents. A run takes at most 5000 snapshots per class, the rest is left for the next run.
+4. **Open.** Partner anonymisation (target B), the scheduled run with its dry-run period (`anonymisation_dry_run_weeks` exists, nothing reads it), the counters for skipped retention and open items, `retention:extend`, the outbox purge.
+
 ### 13.2cj Legal holds (F-IMPL-130, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 12, 2.1, 4.4 and 13. Migration 0071.
