@@ -805,6 +805,14 @@ For the resources `gl-accounts`, `business-partners` (with PII, company relation
 
 These deltas are applied in 02 and 06 with this spec.
 
+### 13.2cn The daily anonymisation run (F-IMPL-134, 2026-12-02)
+
+PROPOSED, written down so that spec and code agree. It builds on 12, 4.3 (Q2) and 13.2ck, 13.2cl. No migration.
+
+1. **Built.** A scheduler outside the database calls `financecore-platform anonymisation run` once a day. It runs `anonymisation:run` as a SCHEDULED run under `job:anonymisation` with the key of the day.
+2. **Built.** The dry-run period (Q2): the first scheduled run of a tenant starts it, `anonymisation_dry_run_weeks` (default 4) long. Runs inside it are DRY_RUN and are reported as `retention.applied`, runs after it are EXECUTE with no approval of each run. The period is derived from the first SCHEDULED run record.
+3. **Open.** A job host in the API, the outbox purge in the same run (`outbox_events_purged` stays 0), `retention:extend`, and whether a REHEARSAL tenant is to be run.
+
 ### 13.2cm Data subject requests and the restriction (F-IMPL-133, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 12, 5.1 to 5.3 and 13.2cl. Migration 0074.

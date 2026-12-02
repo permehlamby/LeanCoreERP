@@ -12,7 +12,7 @@ namespace FinanceCore.Platform.Cli;
 /// refusal with a stable code, 2 is a usage error.
 /// </summary>
 public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter output, MigrationRunner? migrations = null, CountryPackageApplier? applier = null,
-    AnchorRun? anchors = null, Func<string, string, ITimestampAuthority>? authorityFactory = null)
+    AnchorRun? anchors = null, Func<string, string, ITimestampAuthority>? authorityFactory = null, AnonymisationSchedule? anonymisation = null)
 {
     public const string Usage = """
         financecore-platform <command> [options]
@@ -35,6 +35,7 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
                           [--currency <DKK>] [--ec-list-frequency <MONTHLY|QUARTERLY>] [--correction-method <ADJUST_NEXT|SUPPLEMENTARY|REPLACEMENT>]
                           [--include-special-codes] [--pro-rata-rate <pct>] [--estimate-rate <pct>] [--sector-rate <pct>] [--area-rate <pct>]
           anchors run     --tenant <code> --tsa-url <https://...> [--tsa-id <id>] [--day <yyyy-MM-dd>]
+          anonymisation run --tenant <code> [--day <yyyy-MM-dd>]
           db status       [--dir <db/migrations>]
           db migrate      [--dir <db/migrations>] [--dry-run]
 
@@ -42,6 +43,8 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
         The database comes from FINANCECORE_ADMIN_DB (a postgresql:// URI or an Npgsql connection string).
         anchors run is the daily run of the anchors (02, 9.5): the anchor requests of every active company, then the stamping with the RFC 3161 authority at --tsa-url. Run it once a day
         from a scheduler. A rehearsal tenant is skipped. A second run of the same day writes no new anchors.
+        anonymisation run is the daily anonymisation run (12, 4.3): the personal data of snapshots and partners whose retention has passed. The first run of a tenant starts a dry-run period
+        (tenant_setting.anonymisation_dry_run_weeks, default 4) in which nothing is changed and the report is the audit event retention.applied. Run it once a day from a scheduler.
         db migrate applies the numbered files of db/migrations that the database has not recorded, once each and in order. The file
         db/dist/finance-core-schema.sql is for an empty database only.
         """;
@@ -68,6 +71,7 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
                 case "package apply-vat": return await PackageApplyVat(options, flags, ct);
                 case "package list-applied": return await PackageListApplied(options, ct);
                 case "anchors run": return await AnchorsRunCommand(options, ct);
+                case "anonymisation run": return await AnonymisationRunCommand(options, ct);
                 case "db status": return await DbStatus(options, ct);
                 case "db migrate": return await DbMigrate(options, flags, ct);
                 default:
@@ -283,6 +287,18 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
         output.WriteLine($"{r.Companies} companies: {r.Created} anchors written, {r.Unchanged} unchanged, {r.NoChain} chain types without a chain; " +
             $"{r.Stamp.Stamped} stamped, {r.Stamp.Failed} failed, {r.Stamp.Deferred} in backoff, {r.Stamp.StillPending} still pending");
         return r.Stamp.Failed > 0 ? 1 : 0;
+    }
+
+    private async Task<int> AnonymisationRunCommand(Dictionary<string, string> o, CancellationToken ct)
+    {
+        AnonymisationSchedule run = anonymisation ?? throw new UsageException("this command needs a database");
+        Guid tenantId = await provisioner.RequireTenantAsync(Req(o, "tenant"), ct);
+        DateOnly day = o.TryGetValue("day", out string? d) ? DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture) : DateOnly.FromDateTime(DateTime.UtcNow);
+        ScheduledAnonymisationResult r = await run.RunAsync(tenantId, day, ct);
+        string mode = r.Mode == "DRY_RUN" ? $"DRY_RUN until {r.DryRunUntil:yyyy-MM-dd}" : "EXECUTE";
+        output.WriteLine($"{mode}: {r.Run.SnapshotsAnonymised} snapshots, {r.Run.PartnersAnonymised} partners; skipped {r.Run.SkippedHold} hold, {r.Run.SkippedRetention} retention, " +
+            $"{r.Run.SkippedOpenItems} open items, {r.Run.SkippedRequest} request, {r.Run.SkippedActive} active");
+        return 0;
     }
 
     private MigrationRunner Runner() => migrations ?? throw new UsageException("this command needs a database");
