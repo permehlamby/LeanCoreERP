@@ -180,7 +180,7 @@ public class MigrationTests
         Assert.Equal(0, fixedRecords.Value!.InvalidCount);
         Assert.Equal(CommandStatus.Ok, (await s.Cmds.ValidateAsync(t.TenantId, Manage(t, "validate2"), new(batch))).Status);
 
-        Assert.Equal(["MIGRATION.RECORD_TYPE_INVALID"], Codes(await s.Cmds.StageAsync(t.TenantId, Stage(t, "t"), new(batch, [new("STOCK_OPENING_LINE", "x", J(new { }))]))));
+        Assert.Equal(["MIGRATION.RECORD_TYPE_INVALID"], Codes(await s.Cmds.StageAsync(t.TenantId, Stage(t, "t"), new(batch, [new("OPEN_SALES_ORDER_LINE", "x", J(new { }))]))));
         Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(await s.Cmds.StageAsync(t.TenantId, Manage(t, "p"), new(batch, GoodRecords()))));
         Assert.Equal(["MIGRATION.CONTROL_KIND_INVALID"], Codes(await s.Cmds.DeclareTotalsAsync(t.TenantId, Manage(t, "k"), new(batch, [new("STOCK_QTY_BY_ITEM", "x", null, 1m, 1m, 1m)]))));
     }

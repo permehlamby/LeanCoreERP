@@ -67,7 +67,7 @@ public class MigrationModelTests
         Assert.IsType<OpeningBalancePayload>(ok);
         Assert.Equal("SCHEMA.INVALID_VALUE", MigrationRecords.Parse(RecordTypes.OpeningBalance, J("""{ "account_no": "1000" }""")).Errors[0].Code);
         Assert.Equal("SCHEMA.INVALID_VALUE", MigrationRecords.Parse(RecordTypes.OpeningBalance, J("""{ "account_no": "1000", "balance_lc": 1, "balance_gc": 1, "x": 1 }""")).Errors[0].Code);
-        Assert.Equal("MIGRATION.RECORD_TYPE_INVALID", MigrationRecords.Parse("STOCK_OPENING_LINE", J("{}")).Errors[0].Code);
+        Assert.Equal("MIGRATION.RECORD_TYPE_INVALID", MigrationRecords.Parse("OPEN_SALES_ORDER_LINE", J("{}")).Errors[0].Code);
         var item = """{ "account_no": "1300", "partner_code": "P", "document_date": "2026-03-01", "posting_date": "2026-03-02", "currency": "DKK", "amount_tc": 10, "amount_lc": -10, "amount_gc": 1, "legacy_document_ref": "X" }""";
         Assert.Contains(MigrationRecords.Parse(RecordTypes.OpenItem, J(item)).Errors, e => e.Path == "/amount_lc");   // the signs disagree
         Assert.Contains(MigrationRecords.Parse(RecordTypes.GlOpenItem, J(item.Replace("-10", "10"))).Errors, e => e.Path == "/partner_code");

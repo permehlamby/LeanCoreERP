@@ -16,7 +16,7 @@ namespace FinanceCore.Data;
 /// </summary>
 internal sealed record StockReverseOptions(string CommandName, bool WriteLog, bool Commit, bool AllowDerived, Func<StockDerivation, Task<byte[]?>>? DetailDigest,
     Func<TenantTransaction, DateOnly, int, int, long, byte[], CancellationToken, Task<(long Seq, byte[] Hash)>>? ResetClearings = null, bool AllowCostAdjustment = false,
-    Func<TenantTransaction, CancellationToken, Task<CommandError?>>? Guard = null);
+    Func<TenantTransaction, CancellationToken, Task<CommandError?>>? Guard = null, bool AllowOpening = false, bool AllowDraftCompany = false);
 
 /// <summary>
 /// stock-documents:reverse (10, 5.5, 6.2): the mirror of a stock document posted directly, movement by movement with the opposite sign and the original value, and the mirror of its
@@ -111,7 +111,7 @@ public sealed partial class StockCommands
         // P2: the original, the company, the date
         Original? original = await ReadOriginalAsync(false);
         if (original is null) return Reject(Error("REVERSAL.NOT_FOUND", "P2", "/stock_document_id"));
-        if ((original.DocumentType is not ("STOCK_RECEIPT" or "STOCK_ISSUE" or "STOCK_ADJUSTMENT" or "STOCK_RETURN" or "STOCK_TRANSFER" or "STOCK_STATUS_CHANGE") && !(options?.AllowCostAdjustment == true && original.DocumentType == "STOCK_COST_ADJUSTMENT")) || (original.Derived && options?.AllowDerived != true))
+        if ((original.DocumentType is not ("STOCK_RECEIPT" or "STOCK_ISSUE" or "STOCK_ADJUSTMENT" or "STOCK_RETURN" or "STOCK_TRANSFER" or "STOCK_STATUS_CHANGE") && !(options?.AllowCostAdjustment == true && original.DocumentType == "STOCK_COST_ADJUSTMENT") && !(options?.AllowOpening == true && original.DocumentType == "STOCK_OPENING")) || (original.Derived && options?.AllowDerived != true))
             return Reject(Error("REVERSAL.TYPE_NOT_REVERSIBLE", "P2", "/stock_document_id", ("document_type", original.DocumentType),
                 ("owning_command", original.Derived ? "the order command that created it (11, 6.8)" : null)));
         if (original.Status != "posted") return Reject(Error("REVERSAL.ALREADY_REVERSED", "P2", "/stock_document_id"));
@@ -126,7 +126,7 @@ public sealed partial class StockCommands
             if ((decimal)(await inv.ExecuteScalarAsync(ct))! > 0m) return Reject(Error("ORDER.RECEIPT_INVOICED", "P6", "/stock_document_id", ("reason", "the supplier invoice is reversed first")));
         }
         var company = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, companyId, ct);
-        if (company is null || company.Status != "ACTIVE") return Reject(Error("COMPANY.NOT_ACTIVE", "P2", "/company_id", ("status", company?.Status)));
+        if (company is null || (company.Status != "ACTIVE" && !(options?.AllowDraftCompany == true && company.Status == "DRAFT"))) return Reject(Error("COMPANY.NOT_ACTIVE", "P2", "/company_id", ("status", company?.Status)));
         DateOnly date = reversalDateRequest ?? original.PostingDate;
         var period = await JournalDocumentPoster.CheckPeriodAsync(tx, tenantId, companyId, date, ctx, false, ct);
         if (period.Errors.Count > 0) return CommandResult<StockDocumentResult>.Rejected(period.Errors.Select(e => e with { Path = "/reversal_date" }).ToList());

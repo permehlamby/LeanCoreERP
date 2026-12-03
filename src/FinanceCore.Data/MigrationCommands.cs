@@ -268,7 +268,7 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
     {
         var errors = new List<CommandError>();
         void Bad(string path, string code, string reason) => errors.Add(Error(code, "P2", path, ("reason", reason)));
-        if (payload is LegacyTaxSummaryPayload) return errors;   // checked against the registrations by CheckLegacyTaxAsync
+        if (payload is LegacyTaxSummaryPayload or StockOpeningLinePayload) return errors;   // checked by CheckLegacyTaxAsync and CheckStockLineAsync
         string? accountNo = payload is OpeningBalancePayload ob ? ob.AccountNo : ((OpenItemPayload)payload).AccountNo;
         if (!accounts.TryGetValue(accountNo!, out AccountInfo? account)) { Bad("/account_no", "ACCOUNT.NOT_FOUND", "no account with this number"); return errors; }
         if (!account.Active) Bad("/account_no", "ACCOUNT.INACTIVE", "the account is inactive");
@@ -328,12 +328,21 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
             long recordNo = await CountAsync(tx, "select coalesce(max(record_no), 0) from core.migration_record where tenant_id = @t and batch_id = @b", tenantId, batch.BatchId, ct);
             var results = new List<StagedRecordResult>();
             Dictionary<string, LegacyRegistration>? legacyRegistrations = null;
+            StockLookups? stockLookups = null;
+            HashSet<string>? inventoryAccounts = null;
             foreach (StageRecordInput rec in req.Records!)
             {
                 var (payload, errors) = MigrationRecords.Parse(rec.RecordType, rec.Payload);
                 if (payload is LegacyTaxSummaryPayload legacy)
                     errors.AddRange(await CheckLegacyTaxAsync(tx, tenantId, batch, legacy, legacyRegistrations ??= await ReadLegacyRegistrationsAsync(tx, tenantId, batch.CompanyId, ct), accounts, partners, ct));
-                else if (payload is not null) errors.AddRange(CheckRecord(rec.RecordType, payload, accounts, currencies, partners));
+                else if (payload is StockOpeningLinePayload stockLine)
+                    errors.AddRange(await CheckStockLineAsync(stockLookups ??= new StockLookups(tx, tenantId, batch.CompanyId, batch.CutoverDate), batch, stockLine, ct));
+                else if (payload is not null)
+                {
+                    errors.AddRange(CheckRecord(rec.RecordType, payload, accounts, currencies, partners));
+                    if (payload is OpeningBalancePayload balance && (inventoryAccounts ??= await ReadInventoryAccountNosAsync(tx, tenantId, batch.CompanyId, ct)).Contains(balance.AccountNo!))
+                        errors.Add(Error("SCHEMA.INVALID_VALUE", "P2", "/account_no", ("reason", "the balance of an INVENTORY account comes from the stock opening lines (13, 6.2)")));
+                }
                 string status = errors.Count == 0 ? "VALID" : "INVALID";
                 recordNo++;
                 await using (var cmd = tx.Command(
@@ -392,19 +401,19 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
         });
     }
 
-    private sealed record CurrentRecord(string Type, object Payload);
+    private sealed record CurrentRecord(string Type, object Payload, string LegacyRef = "");
 
     private static async Task<List<CurrentRecord>> ReadCurrentRecordsAsync(TenantTransaction tx, Guid tenantId, Guid batchId, CancellationToken ct)
     {
         var list = new List<CurrentRecord>();
-        await using var cmd = tx.Command("select record_type, payload::text from core.migration_record where tenant_id = @t and batch_id = @b and not superseded and status = 'VALID' order by record_no");
+        await using var cmd = tx.Command("select record_type, payload::text, legacy_ref from core.migration_record where tenant_id = @t and batch_id = @b and not superseded and status = 'VALID' order by record_no");
         cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("b", batchId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
             using JsonDocument doc = JsonDocument.Parse(r.GetString(1));
             var (payload, _) = MigrationRecords.Parse(r.GetString(0), doc.RootElement.Clone());
-            if (payload is not null) list.Add(new CurrentRecord(r.GetString(0), payload));
+            if (payload is not null) list.Add(new CurrentRecord(r.GetString(0), payload, r.GetString(2)));
         }
         return list;
     }
@@ -443,9 +452,14 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
                 .Select(p => new AccountAmounts(p.AccountNo!, p.AmountLc!.Value, p.AmountGc!.Value, p.AmountRc)).ToList();
             var legacyVat = records.Where(r => r.Type == RecordTypes.LegacyTaxSummary).Select(r => (LegacyTaxSummaryPayload)r.Payload).Where(p => p.VatAccountNo is not null)
                 .GroupBy(p => p.VatAccountNo!).Select(g => new AccountAmounts(g.Key, g.Sum(p => p.LedgerLc!.Value), g.Sum(p => p.LedgerGc!.Value), g.Sum(p => p.LedgerRc ?? 0m))).ToList();
+            // the stock opening lines per INVENTORY account (13, 6.4); the group and reporting amounts of a stock document are derived, so the declared ones of the account stand in for them
+            var tbDeclared = declared.Where(d => d.Key.Item1 == ControlKinds.TbByAccount).ToDictionary(d => d.Key.Item2, d => d.Value, StringComparer.Ordinal);
+            var stockValues = (await PlanStockLinesAsync(tx, tenantId, batch, records, ct)).Where(l => l.AccountNo is not null).GroupBy(l => l.AccountNo!)
+                .Select(g => new AccountAmounts(g.Key, g.Sum(l => l.ValueLc), tbDeclared.GetValueOrDefault(g.Key)?.Gc ?? 0m, tbDeclared.GetValueOrDefault(g.Key)?.Rc)).ToList();
             var rows = MigrationReconciliation.Run(
-                (int)invalid, declared.Where(d => d.Key.Item1 == ControlKinds.TbByAccount).Select(d => d.Value).ToList(),
-                declared.Where(d => d.Key.Item1 == ControlKinds.OpenItemsByAccount).Select(d => d.Value).ToList(), balances, items, subledger, hasRc, legacyVat);
+                (int)invalid, tbDeclared.Values.ToList(),
+                declared.Where(d => d.Key.Item1 == ControlKinds.OpenItemsByAccount).Select(d => d.Value).ToList(), balances, items, subledger, hasRc, legacyVat,
+                stockValues, declared.Where(d => d.Key.Item1 == ControlKinds.StockValueByAccount).Select(d => d.Value).ToList());
 
             Guid runId = Guid.NewGuid();
             foreach (ReconciliationRow row in rows)
@@ -509,7 +523,7 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
     // ---------------------------------------------------------------------------------------------------------
     // migration-batches:commit (13, 7): chunks, each one atomic transaction
     // ---------------------------------------------------------------------------------------------------------
-    private static readonly string[] Areas = ["OPENING_GL", "OPEN_ITEMS", "LEGACY_TAX"];
+    private static readonly string[] Areas = ["OPENING_GL", "OPEN_ITEMS", "STOCK", "LEGACY_TAX"];
 
     public async Task<CommandResult<MigrationBatchResult>> CommitAsync(Guid tenantId, CommandContext ctx, BatchRef req, CancellationToken ct = default)
     {
@@ -565,7 +579,8 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
                     }
                 int n = 0;
                 bool legacyTax = await CountAsync(tx, "select count(*) from core.migration_record where tenant_id = @t and batch_id = @b and not superseded and status = 'VALID' and record_type = 'LEGACY_TAX_SUMMARY'", tenantId, batch.BatchId, ct) > 0;
-                foreach (string area in Areas.Where(a => a != "LEGACY_TAX" || legacyTax))
+                bool hasStock = await CountAsync(tx, "select count(*) from core.migration_record where tenant_id = @t and batch_id = @b and not superseded and status = 'VALID' and record_type = 'STOCK_OPENING_LINE'", tenantId, batch.BatchId, ct) > 0;
+                foreach (string area in Areas.Where(a => (a != "LEGACY_TAX" || legacyTax) && (a != "STOCK" || hasStock)))
                 {
                     await using var cmd = tx.Command("insert into core.migration_commit_chunk (tenant_id, batch_id, chunk_no, area) values (@t, @b, @n, @a)");
                     cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("b", batch.BatchId); cmd.Parameters.AddWithValue("n", ++n); cmd.Parameters.AddWithValue("a", area);
@@ -625,6 +640,7 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
     /// <summary>One chunk, one transaction. Returns the failure, or null when the chunk is DONE and committed.</summary>
     private async Task<ChunkFailure?> RunChunkAsync(Guid tenantId, CommandContext ctx, Guid batchId, int chunkNo, string area, CancellationToken ct)
     {
+        if (area == "STOCK") return await RunStockChunkAsync(tenantId, ctx, batchId, chunkNo, ct);   // the stock role posts it (MigrationCommands.Stock.cs)
         try
         {
             await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Migration, ct: ct);
@@ -907,9 +923,11 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
         byte[] fingerprint = MigrationRecords.Fingerprint("migration-batches:rollback", req);
 
         var documents = new List<(Guid DocumentId, long ChainSeq)>();
+        var stockDocuments = new List<Guid>();
         var planned = await RunAsync(async () =>
         {
             documents.Clear();
+            stockDocuments.Clear();
             await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Migration, ct: ct);
             if (await ReplayAsync(tx, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
             BatchRow? batch = await ReadBatchAsync(tx, tenantId, req.BatchId, false, ct);
@@ -926,10 +944,20 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 while (await r.ReadAsync(ct)) documents.Add((r.GetGuid(0), r.GetInt64(1)));
             }
+            stockDocuments.AddRange(await ReadPostedStockDocumentsAsync(tx, tenantId, batch.BatchId, ct));
             return CommandResult<MigrationBatchResult>.Ok(await SummaryAsync(tx, tenantId, batch.BatchId, ct: ct), Guid.Empty);
         });
         if (planned.Status != CommandStatus.Ok || planned.IdempotentReplay) return planned;
         Guid companyId = planned.Value!.CompanyId;
+
+        // the stock documents first (the mirror of a STOCK_OPENING document and of its journal, 13, 6.4), each in its own transaction like the journal documents below
+        int stockNo = 0;
+        foreach (Guid stockDocumentId in stockDocuments)
+        {
+            ChunkFailure? failure = await ReverseBatchStockDocumentAsync(tenantId, ctx, companyId, req.BatchId, stockDocumentId, ++stockNo, ct);
+            if (failure is not null)
+                return Reject(Error("MIGRATION.ROLLBACK_FAILED", "P7", "batch_id", ("stock_document_id", stockDocumentId), ("failure_codes", failure.Code)));
+        }
 
         foreach (var (documentId, chainSeq) in documents)
         {
@@ -946,6 +974,14 @@ public sealed partial class MigrationCommands(NpgsqlDataSource source)
             {
                 long left = await CountAsync(tx, "select count(*) from core.journal_document where tenant_id = @t and migration_batch_id = @b and status = 'posted' and reversal_of_document_id is null", tenantId, batch.BatchId, ct);
                 if (left > 0) return Reject(Error("MIGRATION.ROLLBACK_FAILED", "P7", "batch_id", ("failure_codes", "documents of the batch are still posted"), ("count", left)));
+                long stockLeft = (await ReadPostedStockDocumentsAsync(tx, tenantId, batch.BatchId, ct)).Count;
+                if (stockLeft > 0) return Reject(Error("MIGRATION.ROLLBACK_FAILED", "P7", "batch_id", ("failure_codes", "stock documents of the batch are still posted"), ("count", stockLeft)));
+                // the legacy ids of the batch go with it, so that a new batch can map the same ids again (13, 3.5)
+                await using (var cmd = tx.Command("delete from core.legacy_id_map where tenant_id = @t and batch_id = @b"))
+                {
+                    cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("b", batch.BatchId);
+                    await cmd.ExecuteNonQueryAsync(ct);
+                }
                 // the legacy tax summary of the batch goes with it, unless a return has reported a row (the guard of the table)
                 await using (var cmd = tx.Command("delete from core.legacy_tax_summary where tenant_id = @t and batch_id = @b and reported_in_return_id is null"))
                 {

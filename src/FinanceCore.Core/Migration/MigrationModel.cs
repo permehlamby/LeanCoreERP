@@ -64,8 +64,8 @@ public sealed record MigrationRecordList(IReadOnlyList<MigrationRecordRead> Item
 // ---- canonical records (13, 5): the first slice has the opening balance and the open items
 public static class RecordTypes
 {
-    public const string OpeningBalance = "OPENING_BALANCE", OpenItem = "OPEN_ITEM", GlOpenItem = "GLOPEN_ITEM", LegacyTaxSummary = "LEGACY_TAX_SUMMARY";
-    public static readonly IReadOnlyList<string> Built = [OpeningBalance, OpenItem, GlOpenItem, LegacyTaxSummary];
+    public const string OpeningBalance = "OPENING_BALANCE", OpenItem = "OPEN_ITEM", GlOpenItem = "GLOPEN_ITEM", LegacyTaxSummary = "LEGACY_TAX_SUMMARY", StockOpeningLine = "STOCK_OPENING_LINE";
+    public static readonly IReadOnlyList<string> Built = [OpeningBalance, OpenItem, GlOpenItem, LegacyTaxSummary, StockOpeningLine];
     public static readonly IReadOnlyList<string> Known =
         [OpeningBalance, OpenItem, GlOpenItem, "HISTORY_PL_LINE", "STOCK_OPENING_LINE", "OPEN_SALES_ORDER_LINE", "OPEN_PURCHASE_ORDER_LINE", "DELIVERED_NOT_INVOICED",
          "RECEIVED_NOT_INVOICED", "DROPSHIP_PENDING", "LEGACY_TAX_SUMMARY"];
@@ -73,9 +73,20 @@ public static class RecordTypes
 
 public static class ControlKinds
 {
-    public const string TbByAccount = "TB_BY_ACCOUNT", OpenItemsByAccount = "OPEN_ITEMS_BY_ACCOUNT";
-    public static readonly IReadOnlyList<string> Built = [TbByAccount, OpenItemsByAccount];
+    public const string TbByAccount = "TB_BY_ACCOUNT", OpenItemsByAccount = "OPEN_ITEMS_BY_ACCOUNT", StockValueByAccount = "STOCK_VALUE_BY_ACCOUNT";
+    public static readonly IReadOnlyList<string> Built = [TbByAccount, OpenItemsByAccount, StockValueByAccount];
 }
+
+/// <summary>
+/// One line of the stock at the cutover date (13, 5, 6.4): the goods of an item in a warehouse (and location, lot or serial, status) with the quantity in the base unit and the legacy value in the
+/// company currency. A FIFO item has one record per layer with its <c>layer_date</c>. <c>receipt_legacy_ref</c> names the migrated receipt whose goods the layer holds (the synthetic layer, 6.4).
+/// </summary>
+public sealed record StockOpeningLinePayload(
+    [property: JsonPropertyName("item_no")] string? ItemNo, [property: JsonPropertyName("warehouse_code")] string? WarehouseCode,
+    [property: JsonPropertyName("location_code")] string? LocationCode, [property: JsonPropertyName("tracking_no")] string? TrackingNo,
+    [property: JsonPropertyName("expiry_date")] DateOnly? ExpiryDate, [property: JsonPropertyName("stock_status")] string? StockStatus,
+    [property: JsonPropertyName("base_quantity")] decimal? BaseQuantity, [property: JsonPropertyName("value_lc")] decimal? ValueLc,
+    [property: JsonPropertyName("layer_date")] DateOnly? LayerDate, [property: JsonPropertyName("receipt_legacy_ref")] string? ReceiptLegacyRef);
 
 public sealed record OpeningBalancePayload(
     [property: JsonPropertyName("account_no")] string? AccountNo, [property: JsonPropertyName("balance_lc")] decimal? BalanceLc,
@@ -166,6 +177,19 @@ public static class MigrationRecords
                         if (p.LedgerLc is not null || p.LedgerGc is not null || p.LedgerRc is not null) errors.Add(Bad("/vat_account_no", "required when ledger amounts are given"));
                     }
                     else if (p.LedgerLc is null || p.LedgerGc is null) errors.Add(Bad("/ledger_lc", "ledger_lc and ledger_gc are required with a VAT account"));
+                    return (errors.Count == 0 ? p : null, errors);
+                }
+                case RecordTypes.StockOpeningLine:
+                {
+                    var p = payload.Deserialize<StockOpeningLinePayload>(Options)!;
+                    if (string.IsNullOrWhiteSpace(p.ItemNo)) errors.Add(Bad("/item_no", "required"));
+                    if (string.IsNullOrWhiteSpace(p.WarehouseCode)) errors.Add(Bad("/warehouse_code", "required"));
+                    if (p.LocationCode is { Length: 0 } || (p.LocationCode is not null && string.IsNullOrWhiteSpace(p.LocationCode))) errors.Add(Bad("/location_code", "not empty when given"));
+                    if (p.TrackingNo is not null && (string.IsNullOrWhiteSpace(p.TrackingNo) || p.TrackingNo.Length > 50)) errors.Add(Bad("/tracking_no", "at most 50 characters when given"));
+                    if (p.StockStatus is not (null or "AVAILABLE" or "QUARANTINE" or "BLOCKED")) errors.Add(Bad("/stock_status", "AVAILABLE, QUARANTINE or BLOCKED"));
+                    if (p.BaseQuantity is null or <= 0m || Math.Round(p.BaseQuantity.Value, 6) != p.BaseQuantity) errors.Add(Bad("/base_quantity", "required, more than 0, at most 6 fraction digits"));
+                    if (p.ValueLc is null or < 0m || Math.Round(p.ValueLc.Value, 4) != p.ValueLc) errors.Add(Bad("/value_lc", "required, not negative, at most 4 fraction digits"));
+                    if (p.ReceiptLegacyRef is not null && (string.IsNullOrWhiteSpace(p.ReceiptLegacyRef) || p.ReceiptLegacyRef.Length > 100)) errors.Add(Bad("/receipt_legacy_ref", "at most 100 characters when given"));
                     return (errors.Count == 0 ? p : null, errors);
                 }
                 default:
@@ -264,8 +288,9 @@ public static class MigrationReconciliation
     public static IReadOnlyList<ReconciliationRow> Run(
         int invalidRecords, IReadOnlyList<AccountAmounts> declaredTb, IReadOnlyList<AccountAmounts> declaredOpenItems,
         IReadOnlyList<AccountAmounts> openingBalances, IReadOnlyList<AccountAmounts> openItems, IReadOnlySet<string> subledgerAccounts, bool hasRc,
-        IReadOnlyList<AccountAmounts>? legacyVatLedger = null)
+        IReadOnlyList<AccountAmounts>? legacyVatLedger = null, IReadOnlyList<AccountAmounts>? stockValues = null, IReadOnlyList<AccountAmounts>? declaredStock = null)
     {
+        stockValues ??= []; declaredStock ??= [];
         var rows = new List<ReconciliationRow>();
         void Add(string code, string? key, decimal? dl, decimal? dg, decimal? dr, decimal? cl, decimal? cg, decimal? cr, string result, string? detail = null) =>
             rows.Add(new ReconciliationRow(rows.Count + 1, code, key, dl, dg, dr, cl, cg, cr, result, detail));
@@ -278,7 +303,7 @@ public static class MigrationReconciliation
         Add("TB_BALANCES", null, 0, 0, hasRc ? 0 : null, sl, sg, hasRc ? sr : null, balanced ? Pass : Fail, balanced ? null : "The declared trial balance does not net to zero");
 
         // every declared balance has a source: an opening balance record, or open items on its account
-        var covered = openingBalances.Select(a => a.AccountNo).Concat(openItems.Select(a => a.AccountNo)).ToHashSet();
+        var covered = openingBalances.Select(a => a.AccountNo).Concat(openItems.Select(a => a.AccountNo)).Concat(stockValues.Select(a => a.AccountNo)).ToHashSet();
         foreach (AccountAmounts a in declaredTb.Where(a => a.Lc != 0m || a.Gc != 0m || Rc(a) != 0m).OrderBy(a => a.AccountNo, StringComparer.Ordinal))
             if (!covered.Contains(a.AccountNo)) Add("TB_ACCOUNTS_COMPLETE", a.AccountNo, a.Lc, a.Gc, a.Rc, null, null, null, Fail, "The account has a declared balance and no opening balance record or open item");
 
@@ -307,6 +332,22 @@ public static class MigrationReconciliation
             }
         }
 
+        // the stock of the opening lines per INVENTORY account (13, 6.4): in the company currency it equals the declared balance of the account and the declared stock value. The group and reporting
+        // amounts of a stock document are derived by the core at the rates of the cutover date, so the seal compares them against the ledger and this check only compares the local amount.
+        var stockSums = stockValues.GroupBy(a => a.AccountNo).ToDictionary(g => g.Key, g => new AccountAmounts(g.Key, g.Sum(x => x.Lc), g.Sum(x => x.Gc), g.Sum(Rc)), StringComparer.Ordinal);
+        var declaredStockByAccount = declaredStock.ToDictionary(a => a.AccountNo, StringComparer.Ordinal);
+        foreach (string account in stockSums.Keys.Concat(declaredStockByAccount.Keys).Distinct().OrderBy(a => a, StringComparer.Ordinal))
+        {
+            AccountAmounts s = stockSums.GetValueOrDefault(account) ?? new AccountAmounts(account, 0m, 0m, 0m);
+            if (declaredStockByAccount.TryGetValue(account, out AccountAmounts? ds) && ds.Lc != s.Lc)
+                Add("STOCK_VS_DECLARED", account, ds.Lc, null, null, s.Lc, null, null, Fail, "The stock opening lines differ from the declared stock value of the account");
+            if (stockSums.ContainsKey(account))
+            {
+                AccountAmounts d = tb.GetValueOrDefault(account) ?? new AccountAmounts(account, 0m, 0m, 0m);
+                if (d.Lc != s.Lc) Add("STOCK_VS_TB", account, d.Lc, null, null, s.Lc, null, null, Fail, "The stock opening lines differ from the declared balance of the inventory account");
+            }
+        }
+
         // the legacy ledger amounts of the legacy tax summary per VAT account equal the declared balance of that account (13, 8, VAT_VS_TB)
         foreach (AccountAmounts v in (legacyVatLedger ?? []).OrderBy(a => a.AccountNo, StringComparer.Ordinal))
         {
@@ -316,8 +357,8 @@ public static class MigrationReconciliation
         }
 
         // what MIGRATION_CLEARING would hold after the commit: minus the sum of everything that is posted
-        decimal cl = -(openingBalances.Sum(a => a.Lc) + openItems.Sum(a => a.Lc)), cg = -(openingBalances.Sum(a => a.Gc) + openItems.Sum(a => a.Gc));
-        decimal cr = -(openingBalances.Sum(Rc) + openItems.Sum(Rc));
+        decimal cl = -(openingBalances.Sum(a => a.Lc) + openItems.Sum(a => a.Lc) + stockValues.Sum(a => a.Lc)), cg = -(openingBalances.Sum(a => a.Gc) + openItems.Sum(a => a.Gc) + stockValues.Sum(a => a.Gc));
+        decimal cr = -(openingBalances.Sum(Rc) + openItems.Sum(Rc) + stockValues.Sum(Rc));
         bool zero = cl == 0m && cg == 0m && (!hasRc || cr == 0m);
         Add("CLEARING_ZERO", null, 0, 0, hasRc ? 0 : null, -cl, -cg, hasRc ? -cr : null, zero ? Pass : Fail, zero ? null : "MIGRATION_CLEARING would not be zero after the commit");
 

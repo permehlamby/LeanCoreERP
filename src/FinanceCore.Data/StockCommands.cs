@@ -26,7 +26,10 @@ internal sealed record StockPostOptions(
     string CommandName, bool WriteLog, bool Commit, Func<StockDerivation, Task<byte[]?>>? DetailDigest, IReadOnlyDictionary<int, decimal>? LineValues,
     string? ReturnDirection = null, IReadOnlyDictionary<int, ReturnRef>? ReturnRefs = null,
     IReadOnlyDictionary<int, string>? LineSources = null, Func<TenantTransaction, PostedDocument, IReadOnlyDictionary<int, int>, Task>? AfterJournal = null,
-    IReadOnlyDictionary<int, decimal>? LineValuesLc = null);
+    IReadOnlyDictionary<int, decimal>? LineValuesLc = null, IReadOnlyDictionary<int, OpeningLine>? Opening = null, bool AllowDraftCompany = false);
+
+/// <summary>The supplied value, FIFO layer date and optional receipt reference of a line of a STOCK_OPENING document (13, 6.4).</summary>
+internal sealed record OpeningLine(decimal ValueLc, DateOnly LayerDate, string? ReceiptLegacyRef);
 
 /// <summary>
 /// stock-documents:post (10, 6.2): RECEIPT, ISSUE, TRANSFER, ADJUSTMENT (a delta or a count) and STATUS_CHANGE, valued by moving average (5.2) or FIFO (5.3) in the company currency, with lot
@@ -214,7 +217,7 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         Guid companyId = req.CompanyId;
         var company = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, companyId, ct);
         if (company is null) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/company_id", ("company_id", companyId)));
-        if (company.Status != "ACTIVE") return Reject(Error("COMPANY.NOT_ACTIVE", "P2", "/company_id", ("status", company.Status)));
+        if (company.Status != "ACTIVE" && !(options?.AllowDraftCompany == true && company.Status == "DRAFT")) return Reject(Error("COMPANY.NOT_ACTIVE", "P2", "/company_id", ("status", company.Status)));
         var errors = new List<CommandError>();
         if (req.SupplierPartnerId is { } supplierId)
         {
@@ -486,9 +489,12 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
                 var resolved = new List<(string Role, decimal Sign, Guid Account, Guid Warehouse)>();
                 foreach (var (role, sign, warehouse) in new[] { (pair.DebitRole, 1m, pair.DebitWarehouse), (pair.CreditRole, -1m, pair.CreditWarehouse) })
                 {
-                    var account = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, role, pair.ItemGroup, warehouse, null, pair.Item, date, ct);
+                    // MIGRATION_CLEARING is an account role of the company (07, 6.3), not a determination of 10, 3.9
+                    Guid? account = role == "MIGRATION_CLEARING"
+                        ? await AccountRoleResolver.ResolveAsync(tx, tenantId, companyId, role, null, null, null, ct)
+                        : (await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, role, pair.ItemGroup, warehouse, null, pair.Item, date, ct))?.AccountId;
                     if (account is null) return (journalLines, creditLineOf, Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", $"/lines/{pair.RequestIndex}", ("role_code", role), ("item_id", pair.Item), ("warehouse_id", warehouse)));
-                    resolved.Add((role, sign, account.AccountId, warehouse));
+                    resolved.Add((role, sign, account.Value, warehouse));
                 }
                 // a transfer between two warehouses that post to the same inventory account has no journal (7)
                 if (pair.SkipWhenSameAccount && resolved[0].Account == resolved[1].Account) continue;
@@ -565,8 +571,9 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
         {
             Derivation.LayerPlan layer = m.NewLayer!;
             await using var cmd = tx.Command(
-                "insert into core.stock_cost_layer (tenant_id, company_id, stock_document_id, line_no, item_id, cost_warehouse_id, tracking_id, layer_seq, layer_date, quantity_base, unit_cost_lc, value_lc) " +
-                "values (@t, @c, @d, @n, @i, @cw, @tr, @seq, @ld, @q, @uc, @v)");
+                "insert into core.stock_cost_layer (tenant_id, company_id, stock_document_id, line_no, item_id, cost_warehouse_id, tracking_id, layer_seq, layer_date, quantity_base, unit_cost_lc, value_lc, receipt_legacy_ref) " +
+                "values (@t, @c, @d, @n, @i, @cw, @tr, @seq, @ld, @q, @uc, @v, @rr)");
+            cmd.Parameters.Add(new NpgsqlParameter("rr", NpgsqlDbType.Text) { Value = (object?)m.ReceiptLegacyRef ?? DBNull.Value });
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", stockId); cmd.Parameters.AddWithValue("n", m.LineNo);
             cmd.Parameters.AddWithValue("i", m.Item.ItemId);
             cmd.Parameters.Add(new NpgsqlParameter("cw", NpgsqlDbType.Uuid) { Value = (object?)m.CostWarehouseId ?? DBNull.Value });

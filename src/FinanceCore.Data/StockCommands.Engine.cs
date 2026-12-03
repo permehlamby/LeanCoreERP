@@ -45,6 +45,7 @@ public sealed partial class StockCommands
             public string StockStatus = "AVAILABLE";
             public bool LotExpired;
             public int? ReversalOfLine;
+            public string? ReceiptLegacyRef;
             public List<ConsumptionPlan> Consumptions = [];
             public LayerPlan? NewLayer;
         }
@@ -304,7 +305,7 @@ public sealed partial class StockCommands
                 Guid? tracking = info.Tracking?.Id;
                 if (l.Tracking is { } tr && info.Tracking is null)
                 {
-                    bool inbound = docType == "RECEIPT" || (docType == "ADJUSTMENT" && (l.Adjustment?.Direction == "IN" || (l.Adjustment?.Mode == "TO_COUNTED" && l.Adjustment.CountedQuantity > 0m))) || (isReturn && options?.ReturnDirection == "IN");
+                    bool inbound = docType is "RECEIPT" or "OPENING" || (docType == "ADJUSTMENT" && (l.Adjustment?.Direction == "IN" || (l.Adjustment?.Mode == "TO_COUNTED" && l.Adjustment.CountedQuantity > 0m))) || (isReturn && options?.ReturnDirection == "IN");
                     if (!inbound) return Fail("CONFIG.INVALID_REFERENCE", "P2", p + "/tracking/tracking_no", ("tracking_no", tr.TrackingNo), ("reason", "an unknown lot or serial can only be received"));
                     if (!newTrackingIds.TryGetValue((item.ItemId, tr.TrackingNo), out Guid created))
                     {
@@ -345,6 +346,21 @@ public sealed partial class StockCommands
                     Planned? variance = Inbound(m, ck, baseQty, value, true, date);
                     Add(m, variance);
                     PairFor(m, variance, "INVENTORY", isReturn ? "COGS" : "GR_IR", isReturn ? null : i);
+                }
+                else if (docType == "OPENING")
+                {
+                    // 13, 6.4: the quantity and the value come from the legacy system, a FIFO layer takes the supplied layer date, and the counter account is MIGRATION_CLEARING
+                    OpeningLine opening = options!.Opening![i];
+                    CostKeyState ck = await CostAsync(item, l.WarehouseId, tracking, ct);
+                    decimal baseQty = l.Quantity * info.Factor;
+                    if (await SerialInAsync(item, tracking, serial, baseQty, p, ct) is { } serialError) return serialError;
+                    var key = new StockKey(item.ItemId, l.WarehouseId, l.LocationId, tracking, status);
+                    decimal stockAfter = await StockAsync(key, ct) + baseQty; stocks[key] = stockAfter;
+                    Planned m = New(l, item, "OPENING_IN", l.UnitCode, i, l.WarehouseId, l.LocationId, tracking, status, "MIGRATION");
+                    m.Quantity = l.Quantity; m.StockQtyAfter = stockAfter; m.ReceiptLegacyRef = opening.ReceiptLegacyRef;
+                    Planned? variance = Inbound(m, ck, baseQty, opening.ValueLc, true, opening.LayerDate);
+                    Add(m, variance);
+                    PairFor(m, variance, "INVENTORY", "MIGRATION_CLEARING");
                 }
                 else if (docType == "ISSUE" || (isReturn && options?.ReturnDirection == "OUT"))
                 {
