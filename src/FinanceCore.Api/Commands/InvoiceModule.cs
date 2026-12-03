@@ -19,6 +19,8 @@ public sealed class InvoiceModule : ICommandModule
         catalog.Add<PostPurchaseCreditNoteRequest, PurchaseCreditNoteResult>("purchase-credit-notes:post", PurchaseInvoiceRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<PurchaseInvoiceCommands>().PostCreditNoteAsync(t, c, r, ct));
         catalog.Add<ReversePurchaseCreditNoteRequest, ReversedPurchaseCreditNote>("purchase-credit-notes:reverse", PurchaseInvoiceRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<PurchaseInvoiceCommands>().ReverseCreditNoteAsync(t, c, r, ct));
         catalog.Add<RecordInvoiceIssueRequest, InvoiceIssueResult>("invoices:record-issue", InvoiceIssueRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<InvoiceIssueCommands>().RecordAsync(t, c, r, ct));
+        catalog.Add<ListInvoiceIssueRecordsRequest, InvoiceIssueRecordList>("invoice-issue-records:list", LedgerReads.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<InvoiceIssueReads>().ListAsync(t, c, r, ct));
+        catalog.Add<GetEinvoiceDatasetRequest, EinvoiceDataset>("einvoice-datasets:get", OrderKind.ReadPermission, (sp, t, c, r, ct) => sp.GetRequiredService<EinvoiceReads>().GetAsync(t, c, r, ct));
         catalog.Add<GrIrWriteOffRequest, GrIrWriteOffResult>("gr-ir:write-off", GrIrRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<PurchaseInvoiceCommands>().WriteOffAsync(t, c, r, ct));
         catalog.Add<ReverseGrIrWriteOffRequest, ReversedGrIrWriteOff>("gr-ir:reverse-write-off", GrIrRules.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<PurchaseInvoiceCommands>().ReverseWriteOffAsync(t, c, r, ct));
     }

@@ -18,7 +18,7 @@ public sealed class InventoryMasterCommands(NpgsqlDataSource source)
     private readonly MasterTableCommands _generic = new(source);
 
     public static readonly string[] Resources =
-        ["item-groups", "items", "item-unit-conversions", "unit-conversions", "warehouses", "warehouse-locations", "item-companies", "item-warehouses"];
+        ["item-groups", "items", "item-unit-conversions", "unit-conversions", "warehouses", "warehouse-locations", "item-companies", "item-warehouses", "company-bank-accounts"];
 
     private static string Id(MasterCheckInput i) => (i.Id ?? Guid.Empty).ToString("D");
 
@@ -203,10 +203,31 @@ public sealed class InventoryMasterCommands(NpgsqlDataSource source)
             return errors;
         });
 
+    // ---------------------------------------------------------------------------------------------------------
+    // company bank accounts (07, 9.5, ADR-223, F-IMPL-142)
+    // ---------------------------------------------------------------------------------------------------------
+    private static readonly MasterSpec CompanyBankAccountSpec = new("company_bank_account", "bank_account_id", "COMPANY_BANK_ACCOUNT", "/id", "company-bank-accounts", Permission,
+        InventoryFields.CompanyBankAccountCreate, InventoryFields.CompanyBankAccountUpdate, ["company_id"], [], async i =>
+        {
+            var errors = new List<CommandError>();
+            Guid company = Guid.Parse(i.Get("company_id") ?? i.Current?["company_id"]!);
+            if (i.Creating && !await ExistsAsync(i.Tx, "select 1 from core.company where tenant_id = @t and company_id = @x", i.TenantId, ("x", company)))
+                errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", "/fields/company_id", ("company_id", company)));
+            string scheme = i.Get("account_scheme") ?? "IBAN", iban = i.Get("iban") ?? "", identifier = i.Get("account_identifier") ?? "";
+            // ADR-223: an IBAN account has an iban and no identifier, any other scheme an identifier and no iban
+            if (scheme == "IBAN" ? iban.Length == 0 || identifier.Length != 0 : identifier.Length == 0 || iban.Length != 0)
+                errors.Add(Error("CONFIG.BANK_ACCOUNT_IDENTIFIER_INVALID", "P2", "/fields", ("account_scheme", scheme)));
+            else if (i.Changed("account_scheme") || i.Changed("iban") || i.Changed("account_identifier"))
+                await Duplicate(i, errors, "select 1 from core.company_bank_account where tenant_id = @t and company_id = @c and account_scheme = @s and coalesce(iban, account_identifier) = @k and bank_account_id is distinct from @id::uuid",
+                    "/fields", ("c", company), ("s", scheme), ("k", iban.Length > 0 ? iban : identifier));
+            await Ref(i, errors, "gl_account_id", "select 1 from core.gl_account where tenant_id = @t and company_id = @c and account_id = @x", ("c", company));
+            return errors;
+        });
+
     private static readonly Dictionary<string, MasterSpec> Specs = new(StringComparer.Ordinal)
     {
         ["item-groups"] = GroupSpec, ["items"] = ItemSpec, ["item-unit-conversions"] = ItemConversionSpec, ["unit-conversions"] = UnitConversionSpec,
-        ["warehouses"] = WarehouseSpec, ["warehouse-locations"] = LocationSpec, ["item-companies"] = ItemCompanySpec, ["item-warehouses"] = ItemWarehouseSpec
+        ["company-bank-accounts"] = CompanyBankAccountSpec, ["warehouses"] = WarehouseSpec, ["warehouse-locations"] = LocationSpec, ["item-companies"] = ItemCompanySpec, ["item-warehouses"] = ItemWarehouseSpec
     };
 
     public Task<CommandResult<MasterResult>> CreateAsync(string resource, Guid t, CommandContext c, CreateInventoryMasterRequest r, CancellationToken ct = default) =>

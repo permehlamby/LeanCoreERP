@@ -63,7 +63,7 @@ public class ContractTests
         Assert.Null(catalog.Find("account-determinations:get"));
         Assert.Equal("read.config", catalog.Find("item-trackings:list")?.Permission);
         Assert.Equal("read.config", catalog.Find("item-trackings:get")?.Permission);
-        Assert.Equal(8 * 6 + 1 + 3 + 2, catalog.All.Count);
+        Assert.Equal(9 * 6 + 1 + 3 + 2, catalog.All.Count);
     }
 
     [Fact]
@@ -109,8 +109,10 @@ public class ContractTests
         Assert.Equal("purchase.invoice", catalog.Find("gr-ir:write-off")?.Permission);
         Assert.Equal("purchase.invoice", catalog.Find("gr-ir:reverse-write-off")?.Permission);
         Assert.Equal("sales.invoice", catalog.Find("invoices:record-issue")?.Permission);
+        Assert.Equal("read.ledger", catalog.Find("invoice-issue-records:list")?.Permission);
+        Assert.Equal("read.orders", catalog.Find("einvoice-datasets:get")?.Permission);
         Assert.Equal("ic.invoice", catalog.Find("ic-invoices:create")?.Permission);
-        Assert.Equal(12, catalog.All.Count);
+        Assert.Equal(14, catalog.All.Count);
     }
 
     [Fact]

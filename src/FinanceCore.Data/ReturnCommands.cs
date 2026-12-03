@@ -14,7 +14,7 @@ namespace FinanceCore.Data;
 /// lock order of 11, 9 as the fulfilment commands. A return is a node of the FULFILMENT chain; its row hash is the detail_digest of the derived STOCK_RETURN document. The stock comes back
 /// (RETURN_IN) or leaves (RETURN_OUT) at the value of the original movement in proportion to the returned quantity, not at the current average, and the journal is the one of 10, 7:
 /// inventory against COGS for a sales return, GR/IR against inventory for a purchase return. A return can exceed neither the delivered or received quantity nor what is already returned of
-/// the line (ORDER.RETURN_EXCEEDS_DELIVERED). Built choices are in 07, 13.2y. Not built: the reversal of a return, dispositions other than AVAILABLE, tracking, dropship, migrated deliveries
+/// the line (ORDER.RETURN_EXCEEDS_DELIVERED). Built choices are in 07, 13.2y. Tracking follows the source line (F-IMPL-139). Not built: dispositions other than AVAILABLE, dropship, migrated deliveries
 /// and receipts, FIFO, the return credit notes, the clearing of the GR/IR debit against the receipt credit.
 /// </summary>
 public sealed partial class ReturnCommands(NpgsqlDataSource source)
@@ -101,7 +101,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
     }
 
     private sealed record Source(
-        Guid OrderId, int OrderLineNo, Guid ItemId, decimal BaseQuantity, Guid? WarehouseId, Guid? LocationId, int? StockLine, Guid? StockDocumentId, Guid Party, string Status, bool IsMirror);
+        Guid OrderId, int OrderLineNo, Guid ItemId, decimal BaseQuantity, Guid? WarehouseId, Guid? LocationId, int? StockLine, Guid? StockDocumentId, Guid Party, string Status, bool IsMirror, string? TrackingNo = null);
 
     private sealed record Work(int Index, In Input, Source Source, Guid ItemId, decimal BaseQuantity, Guid Warehouse, Guid? Location, ReturnRef Ref);
 
@@ -123,13 +123,13 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
             In l = lines[i];
             await using var cmd = tx.Command(
                 $"select x.{kind.SourceOrderId}, x.{kind.SourceOrderLine}, x.item_id, x.base_quantity, x.warehouse_id, x.location_id, x.stock_document_line_no, h.stock_document_id, h.{kind.PartyColumn}, h.status, " +
-                $"h.reversal_of_{(kind.Sales ? "delivery" : "receipt")}_id is not null from core.{kind.SourceLine} x join core.{kind.SourceHeader} h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.{kind.SourceId} = x.{kind.SourceId} " +
+                $"h.reversal_of_{(kind.Sales ? "delivery" : "receipt")}_id is not null, t.tracking_no from core.{kind.SourceLine} x left join core.item_tracking t on t.tenant_id = x.tenant_id and t.item_id = x.item_id and t.tracking_id = x.tracking_id join core.{kind.SourceHeader} h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.{kind.SourceId} = x.{kind.SourceId} " +
                 $"where x.tenant_id = @t and x.company_id = @c and x.{kind.SourceId} = @d and x.line_no = @n");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", l.SourceId); cmd.Parameters.AddWithValue("n", l.SourceLineNo);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) { errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/source", ("line_no", l.SourceLineNo))); continue; }
             var s = new Source(r.GetGuid(0), r.GetInt32(1), r.GetGuid(2), r.GetDecimal(3), r.IsDBNull(4) ? null : r.GetGuid(4), r.IsDBNull(5) ? null : r.GetGuid(5), r.IsDBNull(6) ? null : r.GetInt32(6),
-                r.IsDBNull(7) ? null : r.GetGuid(7), r.GetGuid(8), r.GetString(9), r.GetBoolean(10));
+                r.IsDBNull(7) ? null : r.GetGuid(7), r.GetGuid(8), r.GetString(9), r.GetBoolean(10), r.IsDBNull(11) ? null : r.GetString(11));
             if (s.Status != "posted" || s.IsMirror || s.StockLine is null || s.StockDocumentId is null)
                 errors.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/source", ("reason", "a posted goods line that is not a reversal")));
             else sources[(l.SourceId, l.SourceLineNo)] = s;
@@ -255,7 +255,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
                     ["tenant_id"] = tenantId, ["company_id"] = companyId, ["document_id"] = documentId, ["line_no"] = lineRows.Count + 1, ["source_document_id"] = w.Input.SourceId,
                     ["source_line_no"] = w.Input.SourceLineNo, ["order_id"] = w.Source.OrderId, ["order_line_no"] = w.Source.OrderLineNo, ["item_id"] = w.ItemId, ["quantity"] = w.Input.Quantity,
                     ["unit_code"] = w.Input.UnitCode, ["base_quantity"] = w.BaseQuantity, ["reason_code"] = w.Input.ReasonCode, ["disposition"] = "AVAILABLE", ["warehouse_id"] = w.Warehouse,
-                    ["location_id"] = w.Location, ["tracking_id"] = null, ["stock_status"] = "AVAILABLE", ["stock_document_line_no"] = m.LineNo, ["value_lc"] = Math.Abs(m.ValueLc),
+                    ["location_id"] = w.Location, ["tracking_id"] = m.TrackingId, ["stock_status"] = "AVAILABLE", ["stock_document_line_no"] = m.LineNo, ["value_lc"] = Math.Abs(m.ValueLc),
                     ["dropship_confirmation_id"] = null
                 });
             }
@@ -272,7 +272,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
             return rowHash;
         }
 
-        var stockInputs = work.Select(w => new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse, w.Input.Quantity, w.Input.UnitCode, w.Location)).ToList();
+        var stockInputs = work.Select(w => new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse, w.Input.Quantity, w.Input.UnitCode, w.Location, Tracking: w.Source.TrackingNo is { } no ? new StockTracking(no) : null)).ToList();
         var stockRequest = new PostStockDocumentRequest(companyId, "RETURN", date, date, stockInputs, null, null, number);
         var refs = work.Select((w, k) => (k, w.Ref)).ToDictionary(x => x.k, x => x.Ref);
         var options = new StockPostOptions(kind.Command, WriteLog: false, Commit: false, BuildNodeAsync, null, kind.Direction, refs);
@@ -297,7 +297,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
         {
             await using var cmd = tx.Command(
                 $"insert into core.{kind.Line} (tenant_id, company_id, return_id, line_no, {kind.SourceId}, {kind.ReturnSourceLine}, {kind.SourceOrderId}, {kind.SourceOrderLine}, item_id, quantity, unit_code, base_quantity, " +
-                "reason_code, disposition, warehouse_id, location_id, stock_status, stock_document_line_no, value_lc) values (@t, @c, @id, @n, @sd, @sl, @o, @ol, @i, @q, @u, @bq, @rc, 'AVAILABLE', @w, @l, 'AVAILABLE', @stl, @v)");
+                "reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc) values (@t, @c, @id, @n, @sd, @sl, @o, @ol, @i, @q, @u, @bq, @rc, 'AVAILABLE', @w, @l, @tr, 'AVAILABLE', @stl, @v)");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("id", documentId); cmd.Parameters.AddWithValue("n", row["line_no"]!);
             cmd.Parameters.AddWithValue("sd", row["source_document_id"]!); cmd.Parameters.AddWithValue("sl", row["source_line_no"]!); cmd.Parameters.AddWithValue("o", row["order_id"]!);
             cmd.Parameters.AddWithValue("ol", row["order_line_no"]!); cmd.Parameters.AddWithValue("i", row["item_id"]!); cmd.Parameters.AddWithValue("q", row["quantity"]!);
@@ -305,6 +305,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
             cmd.Parameters.AddWithValue("stl", row["stock_document_line_no"]!); cmd.Parameters.AddWithValue("v", row["value_lc"]!);
             cmd.Parameters.Add(new NpgsqlParameter("w", NpgsqlDbType.Uuid) { Value = row["warehouse_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("l", NpgsqlDbType.Uuid) { Value = row["location_id"] ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter("tr", NpgsqlDbType.Uuid) { Value = row["tracking_id"] ?? DBNull.Value });
             await cmd.ExecuteNonQueryAsync(ct);
         }
         await ClearingPoster.MoveHeadAsync(tx, tenantId, companyId, FulfilmentHash2.ChainType, "", chainSeq, rowHash, FulfilmentHash2.Version, ct);

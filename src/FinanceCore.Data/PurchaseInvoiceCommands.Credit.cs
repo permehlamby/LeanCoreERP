@@ -41,6 +41,8 @@ public sealed partial class PurchaseInvoiceCommands
         public decimal ConsumedLc { get; set; }
         public Guid? Warehouse { get; set; }
         public Guid? Location { get; set; }
+        /// <summary>The cost key of the receipt line when it is not the plain one (FIFO layer, lot or serial, cost warehouse), F-IMPL-143.</summary>
+        public AdjKey? Key { get; set; }
         public int Main { get; set; }
         public int? Adjust { get; set; }
         /// <summary>A return credit (11, 7.3): the quantity, the share of the GR/IR debit of the return line that it clears, and the amount that the second GR/IR line gives back (the credit less that share). An amount credit gives back the whole credit.</summary>
@@ -203,6 +205,7 @@ public sealed partial class PurchaseInvoiceCommands
         var work = new List<CreditWork>();
         var running = new Dictionary<(Guid, int), decimal>();
         var costRead = new Dictionary<Guid, (decimal Qty, decimal Value)>();
+        var keyedCost = new Dictionary<(Guid, Guid?, Guid?), (decimal Qty, decimal Value)>();
         var runningReturn = new Dictionary<(Guid, int), decimal>();
         var runningQuantity = new Dictionary<(Guid, int), decimal>();
         bool isReturn = req.CreditKind == "RETURN";
@@ -249,13 +252,21 @@ public sealed partial class PurchaseInvoiceCommands
             }
             else if (stock)
             {
-                if (!costRead.TryGetValue(ol.ItemId, out var cs)) costRead[ol.ItemId] = cs = await CostBalanceAsync(tx, tenantId, companyId, ol.ItemId, ct);
-                decimal onHandQuantity = Math.Min(row.BaseQuantity, cs.Qty);
+                // the movement of the receipt line: a FIFO item, a lot or serial and a cost warehouse have a cost key of their own, whose quantity and layer the credit works on
+                ReceiptLine? movementRef = direct ?? (row.ReceiptId is { } rid && row.ReceiptLineNo is { } rln ? await ReceiptMovementAsync(tx, tenantId, companyId, rid, rln, ct) : null);
+                var keyed = movementRef is null ? null : await KeyedMovementAsync(tx, tenantId, companyId, ol.ItemId, movementRef, keyedCost, ct);
+                decimal onHandQuantity;
+                if (keyed is { } k) { onHandQuantity = Math.Min(row.BaseQuantity, k.OnHandQuantity); w.Key = k.Key; }
+                else
+                {
+                    if (!costRead.TryGetValue(ol.ItemId, out var cs)) costRead[ol.ItemId] = cs = await CostBalanceAsync(tx, tenantId, companyId, ol.ItemId, ct);
+                    onHandQuantity = Math.Min(row.BaseQuantity, cs.Qty);
+                }
                 w.OnHand = Math.Round(l.CreditAmountNet * onHandQuantity / row.BaseQuantity, lcScale, MidpointRounding.AwayFromZero);
                 w.Consumed = l.CreditAmountNet - w.OnHand;
                 if (w.OnHand != 0m)
                 {
-                    (Guid Warehouse, Guid? Location)? place = direct is not null ? await MovementPlaceAsync(tx, tenantId, companyId, direct, ct) : await PlaceOfReceiptLineAsync(tx, tenantId, companyId, row.ReceiptId!.Value, row.ReceiptLineNo!.Value, ct);
+                    (Guid Warehouse, Guid? Location)? place = keyed is { } kp ? (kp.Warehouse, kp.Location) : direct is not null ? await MovementPlaceAsync(tx, tenantId, companyId, direct, ct) : await PlaceOfReceiptLineAsync(tx, tenantId, companyId, row.ReceiptId!.Value, row.ReceiptLineNo!.Value, ct);
                     if (place is null) { errors.Add(Error("MATCH.NO_RECEIPT", "P2", p, ("reason", "the movement of the receipt line is not found"))); continue; }
                     (w.Warehouse, w.Location) = place.Value;
                 }
@@ -347,8 +358,8 @@ public sealed partial class PurchaseInvoiceCommands
             RejectPartialDeduction(facts, restricted);
             byte[] link = DigestOf(facts);
             if (stockId is null) return link;
-            var adjustments = work.Where(w => w.OnHand != 0m).Select(w => new AdjItem(w.Line.ItemId, w.Warehouse!.Value, w.Location, -w.OnHandLc, w.Input.LineRef, -w.OnHand)).ToList();
-            stockDraft = await PrepareStockAsync(tx, tenantId, companyId, ctx, stockId.Value, journalId, req.CreditDate, postingDate, currency, adjustments, costRead, link, ct, CreditCommandName);
+            var adjustments = work.Where(w => w.OnHand != 0m).Select(w => new AdjItem(w.Line.ItemId, w.Warehouse!.Value, w.Location, -w.OnHandLc, w.Input.LineRef, -w.OnHand, w.Key)).ToList();
+            stockDraft = await PrepareStockAsync(tx, tenantId, companyId, ctx, stockId.Value, journalId, req.CreditDate, postingDate, currency, adjustments, costRead, link, ct, CreditCommandName, keyedCost);
             return CombinedDigest(link, stockDraft.RowHash);
         }
 
@@ -624,6 +635,15 @@ public sealed partial class PurchaseInvoiceCommands
     }
 
     /// <summary>Where the stock of a receipt line is: the warehouse and location of its movement.</summary>
+    /// <summary>The stock document and line of the movement of an order receipt line, as a receipt line for the cost key (F-IMPL-143).</summary>
+    private static async Task<ReceiptLine?> ReceiptMovementAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid receiptId, int lineNo, CancellationToken ct)
+    {
+        await using var cmd = tx.Command("select h.stock_document_id, x.stock_document_line_no from core.purchase_receipt_line x join core.purchase_receipt h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.receipt_id = x.receipt_id where x.tenant_id = @t and x.company_id = @c and x.receipt_id = @r and x.line_no = @n");
+        cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("r", receiptId); cmd.Parameters.AddWithValue("n", lineNo);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) && !r.IsDBNull(0) && !r.IsDBNull(1) ? new ReceiptLine(receiptId, lineNo, 0m, null, r.GetGuid(0), r.GetInt32(1), default) : null;
+    }
+
     private static async Task<(Guid Warehouse, Guid? Location)?> PlaceOfReceiptLineAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid receiptId, int lineNo, CancellationToken ct)
     {
         await using var cmd = tx.Command(

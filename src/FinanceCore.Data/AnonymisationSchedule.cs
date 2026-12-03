@@ -19,10 +19,10 @@ public sealed class AnonymisationSchedule(NpgsqlDataSource source)
         DateOnly? first = null; int weeks = 4;
         await using (TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Retention, ct: ct))
         {
-            await using (var cmd = tx.Command("select min(started_at) from core.anonymisation_run where tenant_id = @t and run_type = 'SCHEDULED'"))
+            await using (var cmd = tx.Command("select min(substring(idempotency_key from 'anonymisation-daily-([0-9]{4}-[0-9]{2}-[0-9]{2})$'))::text from core.anonymisation_run where tenant_id = @t and run_type = 'SCHEDULED'"))
             {
                 cmd.Parameters.AddWithValue("t", tenantId);
-                if (await cmd.ExecuteScalarAsync(ct) is DateTime d) first = DateOnly.FromDateTime(d);
+                if (await cmd.ExecuteScalarAsync(ct) is string d && DateOnly.TryParse(d, out DateOnly parsed)) first = parsed;   // the day of the run's key, not the clock of the database
             }
             await using (var cmd = tx.Command("select anonymisation_dry_run_weeks from core.tenant_setting where tenant_id = @t"))
             {

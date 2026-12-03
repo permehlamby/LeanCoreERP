@@ -33,7 +33,7 @@ internal sealed record StockPostOptions(
 /// and serial tracking (3.8), the cost scope of the group (3.10), negative stock (5.4) and the location types STANDARD, TRANSIT and QUARANTINE. One transaction: the item rows (10, 6.4), the
 /// numbers, the LEDGER and STOCK heads, the stock document with its movements, layers and consumption and the derived journal (a system document of origin STOCK whose detail_digest is the
 /// row hash of the stock document, 4.1), the outbox. Costs are computed by the core and a price is accepted only on a receipt and on an adjustment in. The derivation is in
-/// StockCommands.Engine.cs. Not built: foreign-currency prices, the dimension defaults of 7, STOCK_TRANSFER_CLEARING (a transfer posts between the two inventory accounts), a transfer or a status
+/// StockCommands.Engine.cs. Not built: foreign-currency prices, STOCK_TRANSFER_CLEARING (a transfer posts between the two inventory accounts), a transfer or a status
 /// change that would go below the stock of its source (it is rejected even when the item allows negative stock).
 /// </summary>
 public sealed partial class StockCommands(NpgsqlDataSource source)
@@ -480,23 +480,26 @@ public sealed partial class StockCommands(NpgsqlDataSource source)
             decimal rateRc = company.ReportingCurrency is null ? 0m
                 : (await JournalDocumentPoster.LookupRateAsync(tx, tenantId, company.LocalCurrency, company.ReportingCurrency, date, fallback, pivot, used, warnings, rateErrors, "reporting", ct)).Value;
             if (rateErrors.Count > 0) return (journalLines, creditLineOf, rateErrors[0]);
+            var defaults = await StockDimensions.LoadAsync(tx, tenantId, companyId, date, pairs.SelectMany(p => new[] { p.DebitWarehouse, p.CreditWarehouse }), pairs.Select(p => p.ItemGroup), ct);
             foreach (Derivation.JournalPair pair in pairs)
             {
-                var resolved = new List<(string Role, decimal Sign, Guid Account)>();
+                var resolved = new List<(string Role, decimal Sign, Guid Account, Guid Warehouse)>();
                 foreach (var (role, sign, warehouse) in new[] { (pair.DebitRole, 1m, pair.DebitWarehouse), (pair.CreditRole, -1m, pair.CreditWarehouse) })
                 {
                     var account = await AccountDeterminationResolver.ResolveAsync(tx, tenantId, companyId, role, pair.ItemGroup, warehouse, null, pair.Item, date, ct);
                     if (account is null) return (journalLines, creditLineOf, Error("INVENTORY.ACCOUNT_DETERMINATION_MISSING", "P5", $"/lines/{pair.RequestIndex}", ("role_code", role), ("item_id", pair.Item), ("warehouse_id", warehouse)));
-                    resolved.Add((role, sign, account.AccountId));
+                    resolved.Add((role, sign, account.AccountId, warehouse));
                 }
                 // a transfer between two warehouses that post to the same inventory account has no journal (7)
                 if (pair.SkipWhenSameAccount && resolved[0].Account == resolved[1].Account) continue;
-                foreach (var (role, sign, accountId) in resolved)
+                foreach (var (role, sign, accountId, lineWarehouse) in resolved)
                 {
                     decimal lc = sign * pair.Value, gc = Math.Round(lc * rateGc, gcScale, MidpointRounding.AwayFromZero);
                     decimal? rc = company.ReportingCurrency is null ? null : Math.Round(lc * rateRc, rcScale!.Value, MidpointRounding.AwayFromZero);
                     decimal tcAmount = foreignCurrency is not null ? sign * (pair.ValueTc ?? pair.Value) : lc;
-                    NewLine line = ClosingDocuments.Line(ledger, accountId, "BASE", tcAmount, lc, gc, rc, date);
+                    var (dims, dimError) = await defaults.ResolveAsync(tx, lineWarehouse, pair.ItemGroup, accountId, $"/lines/{pair.RequestIndex}", ct);
+                    if (dimError is not null) return (journalLines, creditLineOf, dimError);
+                    NewLine line = ClosingDocuments.Line(ledger, accountId, "BASE", tcAmount, lc, gc, rc, date, dims.CostCenter, null, dims.ProfitCenter, dims.BusinessUnit);
                     // a GR/IR line is a GL open item without partner and due date (ADR-040)
                     journalLines.Add(role == "GR_IR" ? line with { OpenItem = new OpenItemSpec(null, null, null, null, null, null) } : line);
                     if (sign < 0m && pair.CreditRequestIndex is { } creditIndex) creditLineOf[creditIndex] = journalLines.Count;

@@ -69,6 +69,14 @@ public static class InventoryFields
         new("allow_negative_stock", MasterKind.Bool, 0, false), new("min_quantity", MasterKind.Amount), new("reorder_quantity", MasterKind.Amount)
     ];
     public static readonly IReadOnlyList<MasterField> ItemWarehouseUpdate = [.. ItemWarehouseCreate.Where(f => f.Name is "allow_negative_stock" or "min_quantity" or "reorder_quantity")];
+
+    /// <summary>The accounts of a company that its invoices show (07, 9.5, ADR-223). The scheme defaults to IBAN; an account of the scheme IBAN has an iban and no identifier, any other scheme has an identifier and no iban.</summary>
+    public static readonly IReadOnlyList<MasterField> CompanyBankAccountCreate =
+    [
+        new("company_id", MasterKind.Id, 0, false), new("account_scheme", MasterKind.Code, 50, false), new("iban", MasterKind.Text, 34), new("account_identifier", MasterKind.Text, 50),
+        new("bic", MasterKind.Text, 11), new("currency_code", MasterKind.Currency), new("gl_account_id", MasterKind.Id), new("payment_means_code", MasterKind.Text, 10), new("use_on_invoices", MasterKind.Bool, 0, false)
+    ];
+    public static readonly IReadOnlyList<MasterField> CompanyBankAccountUpdate = [.. CompanyBankAccountCreate.Where(f => f.Name != "company_id")];
 }
 
 /// <summary>The payload of every create of the inventory master data, and of every update: the row is addressed by `id`.</summary>

@@ -33,3 +33,14 @@ public static class InvoiceIssueRules
         MasterRules.Fingerprint("invoices:record-issue", string.Join("|", r.CompanyId.ToString("D"), r.InvoiceKind ?? "-", r.InvoiceId?.ToString("D") ?? "-", r.DocumentId?.ToString("D") ?? "-", r.Format,
             r.DocumentReference, r.DocumentSha256.ToLowerInvariant(), r.DeliveryChannel, r.IssuedAt?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture) ?? "-"));
 }
+
+// ---- invoice-issue-records:list (09, 4.2, permission read.ledger, F-IMPL-141)
+public sealed record ListInvoiceIssueRecordsRequest(
+    Guid? CompanyId = null, string? InvoiceKind = null, Guid? InvoiceId = null, Guid? DocumentId = null, string? DeliveryChannel = null, DateTimeOffset? IssuedFrom = null,
+    DateTimeOffset? IssuedTo = null, string? DocumentSha256 = null, int? Limit = null, string? Cursor = null);
+
+public sealed record InvoiceIssueRecordRead(
+    Guid IssueId, Guid CompanyId, string InvoiceKind, Guid? InvoiceId, Guid? DocumentId, string Format, string DocumentReference, string DocumentSha256, DateTimeOffset IssuedAt,
+    string DeliveryChannel, string RecordedBy, string SourceSystem);
+
+public sealed record InvoiceIssueRecordList(IReadOnlyList<InvoiceIssueRecordRead> Items, FinanceCore.Core.Reads.ReadPage Page);

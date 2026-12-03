@@ -582,7 +582,7 @@ VAT ID validation (e.g. against a national service) is an app concern.
 
 ### 9.5 `partner_bank_account` (M, anonymisable) and `company_bank_account` (M)
 
-`partner_bank_account`: PK (`tenant_id`, `partner_id`, `bank_account_id`). `iban`, `bic`, `account_holder`, `currency_code`, `active`. Personal data, anonymised with the partner. Referenced by `journal_line_open_item.bank_account_id` (L2).
+The resource `company-bank-accounts` is built (13.2cu). `partner_bank_account`: PK (`tenant_id`, `partner_id`, `bank_account_id`). `iban`, `bic`, `account_holder`, `currency_code`, `active`. Personal data, anonymised with the partner. Referenced by `journal_line_open_item.bank_account_id` (L2).
 
 `company_bank_account`: PK (`tenant_id`, `company_id`, `bank_account_id`). Columns:
 
@@ -811,7 +811,8 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 3.8 and 11,
 
 1. **Built.** `tracking` (`tracking_no`, `expiry_date`, `production_date`, `supplier_ref`) on the lines of `sales-deliveries:post` and `purchase-receipts:post`, passed to the derived stock document. A receipt creates the lot or serial in the same transaction, a delivery names an existing one. The tracking id of the movement is stored on the delivery or receipt line (it is in the line hash) and carried onto the reversal lines. The tracking is part of the request fingerprint.
 2. **Errors.** `INVENTORY.TRACKING_REQUIRED` for a tracked item without tracking, `SCHEMA.INVALID_VALUE` for tracking on an untracked item, `CONFIG.INVALID_REFERENCE` for an unknown lot on a delivery, all from the stock engine.
-3. **Not built.** Returns of tracked lines (`sales-returns:post`, `purchase-returns:post`), tracked lines in dropship, and reservations of tracked items from the order flows (`auto_reserve` skips them).
+3. **Returns (F-IMPL-140).** `sales-returns:post` and `purchase-returns:post` take the lot or serial of the source delivery or receipt line (nothing to supply), store its tracking id on the return line, and the reversal of a return carries it.
+4. **Not built.** Tracked lines in dropship and reservations of tracked items from the order flows (`auto_reserve` skips them).
 
 ### 13.2cr The set-up reads (F-IMPL-138, 2026-12-02)
 
@@ -826,8 +827,30 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 4.3, 5.6, 6
 
 1. **Built.** Migration 0075 (the posting and clearing roles may write `stock_layer_adjustment`). `purchase-invoices:post` finds the movement of the receipt line it matches and reads its cost key: lot, cost warehouse and, for a FIFO item, the layer of that line. The on-hand part of a difference is the share of the matched quantity that is still on hand: for FIFO the quantity left in the layer of the receipt line, otherwise the quantity of the cost key of that lot or warehouse. The `COST_ADJUST` movement carries `tracking_id` and `cost_warehouse_id` and raises that cost key, and a FIFO layer takes the value through `stock_layer_adjustment`. The rest goes to COGS as before.
 2. **Plain key unchanged.** An item at moving average without lot and without cost scope WAREHOUSE follows the first slice exactly.
-3. **Not built.** Credit notes (`purchase-credit-notes:post`) and the reversal of an invoice (`purchase-invoices:reverse`) for such items still stop with `LIMIT.STOCK_COST_ADJUSTMENT_KEY_NOT_BUILT` when they would adjust a FIFO, lot or warehouse key.
+3. **Credit notes and reversals (F-IMPL-143, no migration).** `purchase-credit-notes:post` (amount credit) finds the cost key of the receipt line as the invoice does and takes the on-hand part (the credited amount times the quantity on hand of the key over the invoiced quantity) out of that key: for FIFO out of the layer (a negative `stock_layer_adjustment`), for a lot out of the lot's cost key, for a cost warehouse out of its key. `purchase-invoices:reverse` copies tracking and cost warehouse to the mirror movements, reads the cost balance of that key and reverses the layer adjustments of the original with the opposite sign. **Not built.** A return credit (`ReturnId`) of a FIFO, lot or warehouse key still stops with `LIMIT.STOCK_COST_ADJUSTMENT_KEY_NOT_BUILT`.
 
+### 13.2cs The dimension defaults of stock journals (F-IMPL-139, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 10, 7 (Q14, ADR-102) and 07, 6.2.
+
+1. **Built.** No migration (the default columns exist since 0035). The derived journal of every stock document, and of landed costs, takes cost center, profit center and business unit per line: the warehouse default if it has one, else the item group default, per dimension. For a transfer the destination applies to the debit line and the source to the credit line. A type that the line's account forbids is left out. A mandatory type with no default is `ACCOUNT_RULE.DIMENSION_REQUIRED`. A default that is not valid is `ACCOUNT_RULE.DIMENSION_VALUE_INVALID` (type, active, validity at the posting date, company restriction), the same checks as for a caller's values.
+2. **Not built.** Project and free dimensions are not defaulted (as in the spec). Journals of supplier invoices and of dropship confirmations carry the dimensions of their own request, not these defaults.
+
+### 13.2ct The list invoice-issue-records (F-IMPL-141, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 09, 3 and 12, 11.
+
+1. **Built.** No migration. `invoice-issue-records:list` (`read.ledger`): filters `company_id`, `invoice_kind`, `invoice_id`, `document_id`, `delivery_channel`, `document_sha256` (hexadecimal, case-insensitive), `issued_from` and `issued_to`; order `issued_at`, `issue_id`; signed cursors, default limit 100, maximum 500. Errors `READ.INVALID_FILTER`, `READ.CURSOR_INVALID`, `READ.LIMIT_EXCEEDED`. Implemented in `InvoiceIssueReads`.
+2. **Not built.** Nothing of the list itself (the `issue_state` filter and the include `issue_records` of the invoice lists exist since F-IMPL-90).
+
+### 13.2cu The e-invoice data set (F-IMPL-142, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 12, 10 and 22.
+
+1. **Built (data set).** `einvoice-datasets:get` (`read.orders`): `sales_invoice_id`, optional `purpose_code`; the business terms of 12, 10 as JSON keyed by BT and BG numbers (document level, credit note reference BT-25, seller, buyer as on the invoice, ship-to, BT-83, VAT breakdown, totals, lines), amounts unsigned in the document currency, `completeness` NOT_CHECKED without a rule set. A reversal is `SCHEMA.INVALID_VALUE`. The buyer snapshot is logged as `LEGAL_SNAPSHOT` and the ship-to as `ORDER_ADDRESS`. Implemented in `EinvoiceReads` (F-IMPL-142). Not built: the UN/ECE unit code, the seller address, rounding (BT-114), the dropship and credit note line references.
+
+2. **Built (rule set, migration 0076).** `company_setting_version.einvoice_rule_set` (null or `EN16931_2017_A1`, a check constraint; the closed list grows with the core release). The rule set in force at the invoice date turns the completeness check on: `COMPLETE` or `INCOMPLETE` with `gaps[]` of `term`, `group`, `line_no`. EN16931_2017_A1 requires BT-1, BT-2, BT-5, BT-27, BT-34, BT-40, one of BT-31 and BT-30, BT-44, BT-49, BT-55, BT-118 of every breakdown row, BT-151 and BT-153 of every line and BT-25 of a credit note. **The term list is a first reading and must be verified against the standard (12, 10).** No command writes the column yet (settings are set by provisioning), so `CONFIG.EINVOICE_RULE_SET_UNKNOWN` is not raised; the check constraint rejects an unknown code.
+3. **Built (company bank accounts, migration 0077).** Table `company_bank_account` (07, 9.5, ADR-223) as the master resource `company-bank-accounts` (`:create`, `:update`, `:deactivate`, `:reactivate` with `write.config`, `:get`, `:list` with `read.config`): `company_id`, `account_scheme` (default IBAN), `iban` or `account_identifier`, `bic`, `currency_code`, `gl_account_id`, `payment_means_code`, `use_on_invoices`. A wrong combination of scheme, iban and identifier is `CONFIG.BANK_ACCOUNT_IDENTIFIER_INVALID`; the same scheme and number twice in a company is `CONFIG.DUPLICATE_CODE`. BG-17 of the data set lists the active accounts with `use_on_invoices` of the invoice currency or of no currency; BT-81 is a gap when an account has no `payment_means_code`. Not built: the account holder (BT-85), the IBAN check digits, `partner_bank_account`, the bank statement lookup.
 ### 13.2co The ledger, valuation and lot trace reads (F-IMPL-135, 2026-12-02)
 
 PROPOSED, written down so that spec and code agree. It builds on 10, 6.3 and 8.
@@ -1133,7 +1156,7 @@ PROPOSED, written down so that spec and code agree. It builds on 10, 4.3, 5.3 an
 PROPOSED, written down so that spec and code agree. It builds on 10, 3.8, 3.10, 4.2, 5.4 and 6.2.
 
 1. **Built.** Migration 0059: `item_tracking`. Lots and serials, the cost key by lot, the cost scope, negative stock with its settlement, TRANSFER and STATUS_CHANGE, the location types, `item-trackings:set-status` and the reads of lots.
-2. **Not built.** The dimension defaults of 10, 7, tracking in the order flows. The ledger, valuation and lot trace reads are built (13.2co).
+2. **Not built.** Tracking in the return flows. The dimension defaults (13.2cs), the ledger, valuation and lot trace reads (13.2co) and tracking in deliveries and receipts (13.2cp) are built.
 
 ### 13.2bc Extension attributes (F-IMPL-95, 2026-11-26)
 
@@ -1407,7 +1430,7 @@ PROPOSED, written down so that spec and code agree. It builds on 12, 11 and 22, 
 2. **Targets.** A link record of the stated kind that is not a reversal, or a journal document of type `AR_INVOICE`, `AR_CREDIT`, `AP_INVOICE` or `AP_CREDIT` that is not an owned mirror; the kind follows from the document type. `ORDER.ISSUE_TARGET_INVALID`, `ORDER.ISSUE_TARGET_NOT_FOUND`, `ORDER.ISSUE_DOCUMENT_TYPE_INVALID`.
 3. **Event.** `invoice.issued` with references only.
 4. **Open point.** 22, 3 gives `purchase.invoice` to supplier documents, 12, 11 gives `sales.invoice` to both kinds. The code follows 12.
-5. **Not built.** The list `invoice-issue-records`, the `issue_state` filter, `einvoice-datasets:get`, `einvoice_rule_set`, the bank account columns of ADR-223, the retention class.
+5. **Not built.** The `issue_state` filter (the list is built, 13.2ct), `einvoice_rule_set`, the bank account columns of ADR-223, the retention class.
 
 ### 13.2aj Write-off of GR/IR residuals (F-IMPL-64, 2026-11-25)
 

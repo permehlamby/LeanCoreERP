@@ -282,32 +282,38 @@ public sealed partial class PurchaseInvoiceCommands
         string number = Core.Posting.PostingRules.FormatNumber(series.Prefix, series.IncludeFiscalYear, series.Separator, series.NumberLength, fiscalYear, sequenceNo);
         (long headSeq, byte[] prev, _) = await CommandSupport.LockOrCreateHeadAsync(tx, tenantId, companyId, StockHash2.ChainType, "", LedgerHash2.Genesis(tenantId, companyId, StockHash2.ChainType, ""), ct);
 
-        var originals = new List<(int LineNo, Guid Item, Guid Warehouse, Guid? Location, decimal Value, string Unit, string? Ref, decimal ValueTc)>();
-        await using (var cmd = tx.Command("select line_no, item_id, warehouse_id, location_id, value_lc, unit_code, source_line_ref, value_tc from core.stock_movement where tenant_id = @t and company_id = @c and stock_document_id = @s order by line_no"))
+        var originals = new List<(int LineNo, Guid Item, Guid Warehouse, Guid? Location, decimal Value, string Unit, string? Ref, decimal ValueTc, Guid? Tracking, Guid? CostWarehouse, (Guid Doc, int Line)? Layer)>();
+        await using (var cmd = tx.Command("select m.line_no, m.item_id, m.warehouse_id, m.location_id, m.value_lc, m.unit_code, m.source_line_ref, m.value_tc, m.tracking_id, m.cost_warehouse_id, a.layer_doc_id, a.layer_line_no from core.stock_movement m " +
+            "left join core.stock_layer_adjustment a on a.tenant_id = m.tenant_id and a.company_id = m.company_id and a.stock_document_id = m.stock_document_id and a.line_no = m.line_no " +
+            "where m.tenant_id = @t and m.company_id = @c and m.stock_document_id = @s order by m.line_no"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("s", originalStockId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct)) originals.Add((r.GetInt32(0), r.GetGuid(1), r.GetGuid(2), r.IsDBNull(3) ? null : r.GetGuid(3), r.GetDecimal(4), r.GetString(5).Trim(), r.IsDBNull(6) ? null : r.GetString(6), r.GetDecimal(7)));
+            while (await r.ReadAsync(ct)) originals.Add((r.GetInt32(0), r.GetGuid(1), r.GetGuid(2), r.IsDBNull(3) ? null : r.GetGuid(3), r.GetDecimal(4), r.GetString(5).Trim(), r.IsDBNull(6) ? null : r.GetString(6), r.GetDecimal(7),
+                r.IsDBNull(8) ? null : r.GetGuid(8), r.IsDBNull(9) ? null : r.GetGuid(9), r.IsDBNull(10) ? null : (r.GetGuid(10), r.GetInt32(11))));
         }
         DateTime at = DateTime.UtcNow;
         at = new DateTime(at.Ticks - at.Ticks % 10, DateTimeKind.Utc);
         long chainSeq = headSeq + 1;
-        var cost = new Dictionary<Guid, (decimal Qty, decimal Value)>();
+        var cost = new Dictionary<(Guid, Guid?, Guid?), (decimal Qty, decimal Value)>();
+        var layers = new Dictionary<int, (Guid Doc, int Line)>();
         var movements = new List<Dictionary<string, object?>>();
         foreach (var o in originals)
         {
-            if (!cost.TryGetValue(o.Item, out var cs)) cost[o.Item] = cs = await CostBalanceAsync(tx, tenantId, companyId, o.Item, ct);
+            var ckey = (o.Item, o.CostWarehouse, o.Tracking);
+            if (!cost.TryGetValue(ckey, out var cs)) cost[ckey] = cs = await CostBalanceKeyedAsync(tx, tenantId, companyId, o.Item, o.CostWarehouse, o.Tracking, ct);
             decimal value = -o.Value, costValue = cs.Value + value;
             if (costValue < 0m || (cs.Qty == 0m && costValue != 0m))
                 throw new MatchRejection(Error("INVENTORY.RECEIPT_CONSUMED", "P4", "/purchase_invoice_id", ("item_id", o.Item), ("on_hand", cs.Qty), ("value", cs.Value)));
-            cost[o.Item] = (cs.Qty, costValue);
-            decimal stockQty = await StockBalanceAsync(tx, tenantId, companyId, o.Item, o.Warehouse, o.Location, ct);
+            cost[ckey] = (cs.Qty, costValue);
+            decimal stockQty = await StockBalanceKeyedAsync(tx, tenantId, companyId, o.Item, o.Warehouse, o.Location, o.Tracking, ct);
+            if (o.Layer is { } lay && value != 0m) layers[movements.Count + 1] = lay;
             movements.Add(new Dictionary<string, object?>
             {
                 ["tenant_id"] = tenantId, ["company_id"] = companyId, ["stock_document_id"] = stockId, ["line_no"] = movements.Count + 1, ["chain_seq"] = chainSeq, ["movement_type"] = "COST_ADJUST",
                 ["cost_source"] = "INVOICE", ["valuation_ref_document_id"] = null, ["valuation_ref_line_no"] = null, ["posting_date"] = date, ["item_id"] = o.Item, ["warehouse_id"] = o.Warehouse,
-                ["location_id"] = o.Location, ["tracking_id"] = null, ["stock_status"] = "AVAILABLE", ["quantity"] = 0m, ["unit_code"] = o.Unit, ["base_quantity"] = 0m, ["value_lc"] = value,
-                ["unit_cost_lc"] = null, ["value_tc"] = -o.ValueTc, ["currency_tc"] = currency, ["cost_warehouse_id"] = null, ["cost_qty_after"] = cs.Qty, ["cost_value_after_lc"] = costValue,
+                ["location_id"] = o.Location, ["tracking_id"] = o.Tracking, ["stock_status"] = "AVAILABLE", ["quantity"] = 0m, ["unit_code"] = o.Unit, ["base_quantity"] = 0m, ["value_lc"] = value,
+                ["unit_cost_lc"] = null, ["value_tc"] = -o.ValueTc, ["currency_tc"] = currency, ["cost_warehouse_id"] = o.CostWarehouse, ["cost_qty_after"] = cs.Qty, ["cost_value_after_lc"] = costValue,
                 ["stock_qty_after"] = stockQty, ["lot_expired"] = false, ["count_ref"] = null, ["expected_book_quantity"] = null, ["source_line_ref"] = o.Ref, ["reversal_of_line_no"] = o.LineNo
             });
         }
@@ -322,7 +328,7 @@ public sealed partial class PurchaseInvoiceCommands
         };
         byte[] rowHash = StockHash2.RowHash(tenantId, companyId, chainSeq, prev, body);
         return new StockDraft(stockId, journalId, chainSeq, prev, rowHash, sequenceNo, number, fiscalYear, periodNo, recheck.SoftCloseOverride, series.SeriesId, at, linkDigest, movementDigest, movements,
-            "STOCK_REVERSAL", reasonCode, originalStockId, commandName);
+            "STOCK_REVERSAL", reasonCode, originalStockId, commandName, Layers: layers);
     }
 
     /// <summary>The series of the mirror of a difference document, its counter as locked (before the chain heads) and the ledger: what a reset of a clearing with a difference document needs (03, 5.6).</summary>

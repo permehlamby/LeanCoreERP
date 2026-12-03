@@ -28,6 +28,7 @@ public sealed class MasterReads(NpgsqlDataSource source)
         new("warehouse-locations", "warehouse_location", "location_id", ["company_id", "warehouse_id", "location_code", "location_type"], "warehouse_id, location_code"),
         new("item-companies", "item_company", "item_company_id", ["company_id", "item_id", "valuation_method"], "company_id, item_id", ExtensionType: "ITEM_COMPANY"),
         new("item-warehouses", "item_warehouse", "item_warehouse_id", ["company_id", "warehouse_id", "item_id"], "warehouse_id, item_id", ExtensionType: "ITEM_WAREHOUSE"),
+        new("company-bank-accounts", "company_bank_account", "bank_account_id", ["company_id", "account_scheme", "iban", "account_identifier"], "company_id, account_scheme, bank_account_id"),
         // a lot or serial (3.8) has a status and no active flag: the list shows all of them
         new("item-trackings", "item_tracking", "tracking_id", ["item_id", "tracking_no", "kind", "status"], "item_id, tracking_no", NoActiveFlag: true),
         // pattern V: every version is a row and there is no active flag, so the list shows all versions and there is no get by key

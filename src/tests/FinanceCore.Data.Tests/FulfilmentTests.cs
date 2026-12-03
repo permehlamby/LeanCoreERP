@@ -551,6 +551,73 @@ public class FulfilmentTests
     private static Task<CommandResult<SalesInvoiceResult>> Invoice(S s, string key, params SalesInvoiceLineInput[] lines) =>
         new SalesInvoiceCommands(s.T.App).CreateAsync(s.T.TenantId, Ctx(s, key, "sales.invoice"), new(s.T.CompanyId, new DateOnly(2026, 3, 20), lines, SourceDocumentRef: "INV-REF"));
 
+
+    [Fact]
+    public async Task TheEinvoiceDatasetGivesTheBusinessTermsOfAnInvoiceAndItsCreditNoteAndLogsThePersonalFieldsRead()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var inv = await InvoiceSetupAsync(s);
+        await t.ExecuteAsync("update core.company set electronic_address = '5790000435975', electronic_address_scheme = '0088', legal_registration_id = '12345678', legal_registration_scheme = '0184' where tenant_id = @t and company_id = @c");
+        await ReceiveAsync(s, "r1", await PurchaseOrderAsync(s, "po", 100, 10), 100);
+        var so = await SalesOrderAsync(s, "so", GoodsLine(s, 30, 25));
+        var delivery = (await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d1", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!;
+        var invoice = (await Invoice(s, "i1", new SalesInvoiceLineInput("L1", so.OrderId, 1, DeliveryLineRefs: [new(delivery.DocumentId, 1)]))).Value!;
+        var reads = new EinvoiceReads(t.App);
+        var ctx = Ctx(s, "e1", OrderKind.ReadPermission);
+
+        var got = await reads.GetAsync(t.TenantId, ctx, new(invoice.SalesInvoiceId, "AUDIT"));
+        Assert.True(got.Status == CommandStatus.Ok, Describe(got));
+        var terms = got.Value!.Terms;
+        Assert.Equal("380", terms.GetProperty("BT-3").GetString());
+        Assert.Equal("DKK", terms.GetProperty("BT-5").GetString());
+        Assert.Equal("2026-03-20", terms.GetProperty("BT-2").GetString());
+        Assert.Equal("5790000435975", terms.GetProperty("BG-4").GetProperty("BT-34").GetProperty("id").GetString());
+        Assert.Equal("DK12345678", terms.GetProperty("BG-4").GetProperty("BT-31").GetString());
+        var totals = terms.GetProperty("BG-22");
+        Assert.Equal((250m, 62.5m, 312.5m), (totals.GetProperty("BT-109").GetDecimal(), totals.GetProperty("BT-110").GetDecimal(), totals.GetProperty("BT-112").GetDecimal()));
+        var vat = Assert.Single(terms.GetProperty("BG-23").EnumerateArray());
+        Assert.Equal((250m, 62.5m, 25m), (vat.GetProperty("BT-116").GetDecimal(), vat.GetProperty("BT-117").GetDecimal(), vat.GetProperty("BT-119").GetDecimal()));
+        var line = Assert.Single(terms.GetProperty("BG-25").EnumerateArray());
+        Assert.Equal((1, 10m, 250m), (line.GetProperty("BT-126").GetInt32(), line.GetProperty("BT-129").GetDecimal(), line.GetProperty("BT-131").GetDecimal()));
+        Assert.Equal("NOT_CHECKED", got.Value.Completeness.GetProperty("status").GetString());
+
+        // the accounts of the company that its invoices show (ADR-223): an IBAN account and a creditor number
+        var bank = new InventoryMasterCommands(t.App);
+        async Task<CommandResult<MasterResult>> Account(string key, params (string, object?)[] f) =>
+            await bank.CreateAsync("company-bank-accounts", t.TenantId, t.Context(key, "write.config"), new(D([("company_id", t.CompanyId), .. f])));
+        var iban = await Account("b1", ("iban", "DK5000400440116243"), ("currency_code", "DKK"), ("payment_means_code", "30"), ("use_on_invoices", true));
+        Assert.True(iban.Status == CommandStatus.Ok, Describe(iban));
+        var fik = await Account("b2", ("account_scheme", "DK_FIK"), ("account_identifier", "12345678"), ("use_on_invoices", true));
+        Assert.True(fik.Status == CommandStatus.Ok, Describe(fik));
+        Assert.Equal(["CONFIG.BANK_ACCOUNT_IDENTIFIER_INVALID"], Codes(await Account("b3", ("account_scheme", "DK_FIK"), ("iban", "DK5000400440116243"))));
+        Assert.Equal(["CONFIG.BANK_ACCOUNT_IDENTIFIER_INVALID"], Codes(await Account("b4", ("account_identifier", "1234"))));
+        Assert.Equal(["CONFIG.DUPLICATE_CODE"], Codes(await Account("b5", ("iban", "DK5000400440116243"))));
+        var withBank = (await reads.GetAsync(t.TenantId, ctx, new(invoice.SalesInvoiceId))).Value!.Terms.GetProperty("BG-16").GetProperty("BG-17");
+        Assert.Equal(["12345678", "DK5000400440116243"], withBank.EnumerateArray().Select(a => a.GetProperty("BT-84").GetString()!).ToArray());
+
+        // a rule set from a date turns the check on: the buyer endpoint, the VAT category of the breakdown and of the line are missing in this set-up
+        await t.ExecuteAsync("insert into core.company_setting_version (tenant_id, company_id, effective_from, einvoice_rule_set) values (@t, @c, timestamptz '2026-02-01 00:00:00+00', 'EN16931_2017_A1')");
+        var checked1 = (await reads.GetAsync(t.TenantId, ctx, new(invoice.SalesInvoiceId))).Value!.Completeness;
+        Assert.Equal(("INCOMPLETE", "EN16931_2017_A1"), (checked1.GetProperty("status").GetString(), checked1.GetProperty("rule_set").GetString()));
+        string[] gapTerms = checked1.GetProperty("gaps").EnumerateArray().Select(g => g.GetProperty("term").GetString()!).ToArray();
+        Assert.Contains("BT-49", gapTerms); Assert.Contains("BT-81", gapTerms); Assert.Contains("BT-118", gapTerms); Assert.Contains("BT-151", gapTerms); Assert.DoesNotContain("BT-34", gapTerms);
+        await Assert.ThrowsAnyAsync<Exception>(() => t.ExecuteAsync("insert into core.company_setting_version (tenant_id, company_id, effective_from, einvoice_rule_set) values (@t, @c, timestamptz '2026-03-01 00:00:00+00', 'EN16931_1999')"));
+        Assert.Equal(JsonValueKind.Null, terms.GetProperty("BG-3").ValueKind);
+
+        // the credit note refers to the invoice it credits
+        var credit = await new SalesCreditNoteCommands(t.App).CreateAsync(t.TenantId, Ctx(s, "cn", "sales.invoice"), new(t.CompanyId, invoice.SalesInvoiceId, "AMOUNT", new DateOnly(2026, 3, 21), [new CreditLineInput("C1", 1, CreditAmountNet: 40m)], "PRICE_CORRECTION", SourceDocumentRef: "CN-REF"));
+        Assert.True(credit.Status == CommandStatus.Ok, Describe(credit));
+        {
+            var cn = (await reads.GetAsync(t.TenantId, ctx, new(credit.Value!.CreditNoteId))).Value!.Terms;
+            Assert.Equal("381", cn.GetProperty("BT-3").GetString());
+            Assert.Equal(terms.GetProperty("BT-1").GetString(), cn.GetProperty("BG-3").GetProperty("BT-25").GetString());
+        }
+
+        Assert.Equal(["READ.NOT_FOUND"], Codes(await reads.GetAsync(t.TenantId, ctx, new(Guid.NewGuid()))));
+        Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(await reads.GetAsync(t.TenantId, Ctx(s, "e2", "sales.invoice"), new(invoice.SalesInvoiceId))));
+        Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await reads.GetAsync(t.TenantId, ctx, new(Guid.Empty))));
+    }
     [Fact]
     public async Task ASalesInvoiceIsBuiltFromTheOrderAndTheDeliveredQuantityAndBindsItsLinkRecords()
     {
@@ -3017,6 +3084,17 @@ public class FulfilmentTests
         var trace = await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"));
         Assert.Equal((12m, 2), (trace.Value!.OnHandQuantity, trace.Value.Movements.Count));
 
+        // a return of the delivery takes the lot of its line back, and its reversal takes it out again
+        var returns = new ReturnCommands(t.App);
+        var back1 = await returns.PostSalesReturnAsync(t.TenantId, Ctx(s, "ret", "sales.return"), new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", delivered.Value.DocumentId, 1, 3, "C62", "DAMAGED")], "RMA-1"));
+        Assert.True(back1.Status == CommandStatus.Ok, Describe(back1));
+        Assert.Equal(trackingId, await t.ScalarAsync<Guid>("select tracking_id from core.sales_return_line where tenant_id = @t and return_id = @d", ("d", back1.Value!.DocumentId)));
+        Assert.Equal(15m, (await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr1", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"))).Value!.OnHandQuantity);
+        var undone = await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "ret-x", "sales.return"), new(t.CompanyId, back1.Value.DocumentId, "ERROR"));
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal(trackingId, await t.ScalarAsync<Guid>("select tracking_id from core.sales_return_line where tenant_id = @t and return_id = @d", ("d", undone.Value!.DocumentId)));
+        Assert.Equal(12m, (await new StockReads(t.App).LotTraceAsync(t.TenantId, t.Context("tr1b", "read.inventory"), new(t.CompanyId, lotItem, TrackingNo: "L-1"))).Value!.OnHandQuantity);
+
         // the reversals carry the lot
         var back = await s.Cmds.ReverseDeliveryAsync(t.TenantId, Ctx(s, "x1", "sales.deliver"), new(t.CompanyId, delivered.Value.DocumentId, "ERROR", new DateOnly(2026, 3, 13)));
         Assert.True(back.Status == CommandStatus.Ok, Describe(back));
@@ -3057,6 +3135,17 @@ public class FulfilmentTests
         Assert.Equal((40m, second.StockDocumentId), (
             await t.ScalarAsync<decimal>("select value_lc from core.stock_layer_adjustment where tenant_id = @t"),
             await t.ScalarAsync<Guid>("select layer_doc_id from core.stock_layer_adjustment where tenant_id = @t")));
+
+        // a credit of the second invoice takes its on-hand part out of the layer again (80 of 100: 40 of the 50 are on hand), the reversals give it back (F-IMPL-143)
+        async Task<(long, decimal)> LayerAsync() => (await t.ScalarAsync<long>("select count(*) from core.stock_layer_adjustment where tenant_id = @t"), await t.ScalarAsync<decimal>("select coalesce(sum(value_lc), 0) from core.stock_layer_adjustment where tenant_id = @t"));
+        var credit = await PostCredit(s, "c1", "CN-1", b.Value.PurchaseInvoiceId, 125, new PurchaseCreditLineInput("C1", 1, 100, 25));
+        Assert.True(credit.Status == CommandStatus.Ok, Describe(credit));
+        Assert.Equal((2L, -40m), await LayerAsync());
+        Assert.Equal(CommandStatus.Ok, (await ReverseCredit(s, "rc1", credit.Value!.CreditNoteId)).Status);
+        Assert.Equal((3L, 40m), await LayerAsync());
+        var backInvoice = await ReversePurchaseInvoice(s, "ri1", b.Value.PurchaseInvoiceId);
+        Assert.True(backInvoice.Status == CommandStatus.Ok, Describe(backInvoice));
+        Assert.Equal((4L, 0m), await LayerAsync());
         foreach (string chain in new[] { "LEDGER", "CLEARING", "STOCK" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
@@ -3085,6 +3174,20 @@ public class FulfilmentTests
             await t.ScalarAsync<decimal>($"select cost_value_after_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{r.Value.StockDocumentId}'"),
             await t.ScalarAsync<decimal>($"select cost_qty_after from core.stock_movement where tenant_id = @t and stock_document_id = '{r.Value.StockDocumentId}'")));
         Assert.Equal(1060m, (await new StockReads(t.App).LedgerAsync(t.TenantId, t.Context("lq", "read.inventory"), new(t.CompanyId, s.Item, TrackingId: lot))).Value!.Rows[^1].CumulativeValueLc);
+
+        // a credit of the invoice takes its on-hand part out of the cost key of the lot, a reversal of the credit and then of the invoice give it back (F-IMPL-143)
+        async Task<(Guid?, decimal)> LotCostAsync() => (await t.ScalarAsync<string>("select coalesce((select tracking_id::text from core.stock_movement where tenant_id = @t and item_id = @i order by chain_seq desc, line_no desc limit 1), '')", ("i", s.Item)) is { Length: > 0 } tr ? Guid.Parse(tr) : null,
+            await t.ScalarAsync<decimal>("select cost_value_after_lc from core.stock_movement where tenant_id = @t and item_id = @i and tracking_id is not distinct from @lot::uuid order by chain_seq desc, line_no desc limit 1", ("i", s.Item), ("lot", lot)));
+        var credit = await PostCredit(s, "c1", "CN-1", r.Value.PurchaseInvoiceId, 125, new PurchaseCreditLineInput("C1", 1, 100, 25));
+        Assert.True(credit.Status == CommandStatus.Ok, Describe(credit));
+        Assert.Equal((lot, 960m), await LotCostAsync());
+        Assert.Equal(-100m, await SumOfAsync(s, credit.Value!.JournalDocumentId, s.Inventory));
+        var backCredit = await ReverseCredit(s, "rc1", credit.Value.CreditNoteId);
+        Assert.True(backCredit.Status == CommandStatus.Ok, Describe(backCredit));
+        Assert.Equal((lot, 1060m), await LotCostAsync());
+        var backInvoice = await ReversePurchaseInvoice(s, "ri1", r.Value.PurchaseInvoiceId);
+        Assert.True(backInvoice.Status == CommandStatus.Ok, Describe(backInvoice));
+        Assert.Equal((lot, 1000m), await LotCostAsync());
         foreach (string chain in new[] { "LEDGER", "CLEARING", "STOCK" })
         {
             var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
