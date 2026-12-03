@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeanCoreERP – kernen</title>
+<style>
+:root{
+  --bg:#67817F; --gg:#B9C7C2; --ink:#1F2023; --ash:#30373B; --grey:#A8A5A1; --off:#F8F5E7; --white:#fff;
+  --bg60:#A4B3B2; --bg40:#C2CDCC; --bg20:#E1E6E5;
+  --display:'Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif; --body:Arial,Helvetica,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#1F2023;overflow:hidden;font-family:var(--body);color:var(--ink)}
+#stage{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform-origin:center center;background:var(--off);overflow:hidden}
+.s{position:absolute;inset:0;padding:72px 84px 64px;display:none;background:var(--off)}
+.s.on{display:block}
+.s.dark{background:var(--bg);color:var(--white)}
+.logo{position:absolute;top:30px;right:40px;text-align:right;line-height:1;color:var(--ink);font-family:var(--body)}
+.logo b{display:block;font-size:20px;letter-spacing:.08em;font-weight:700}
+.logo span{display:block;font-size:8.5px;letter-spacing:.2em;margin-top:4px}
+.logo.w{color:var(--white)}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--bg);font-weight:700;margin-bottom:10px}
+.dark .kicker{color:var(--gg)}
+h2{font-size:34px;line-height:1.15;font-weight:700;max-width:900px;margin-bottom:34px}
+.big{font-family:var(--display);font-weight:400;font-size:54px;line-height:1.15;max-width:960px}
+.big i{font-style:italic}
+p{font-size:19px;line-height:1.5}
+.sub{font-size:22px;line-height:1.45;max-width:760px}
+.foot{position:absolute;left:84px;bottom:24px;right:84px;display:flex;justify-content:space-between;font-size:11px;color:var(--grey)}
+.dark .foot{color:var(--bg20)}
+.grid{display:grid;gap:22px}
+.g3{grid-template-columns:repeat(3,1fr)} .g4{grid-template-columns:repeat(4,1fr)}
+.card{background:var(--white);padding:22px 24px;border-top:3px solid var(--bg)}
+.card h3{font-size:18px;margin-bottom:8px}
+.card p{font-size:15.5px;line-height:1.45;color:var(--ash)}
+.card.soft{background:var(--bg20)}
+.tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;margin-bottom:10px;background:var(--bg);color:var(--white)}
+.tag.o{background:transparent;color:var(--ash);border:1px solid var(--grey)}
+.tag.m{background:var(--bg40);color:var(--ink)}
+.num{font-family:var(--display);font-size:40px;line-height:1;color:var(--ink)}
+.stat{display:flex;gap:56px;margin-top:30px}
+.stat div span.t{display:block;font-size:13px;color:var(--ash);margin-top:6px}
+.flow{display:flex;align-items:stretch}
+.flow .st{flex:1;background:var(--white);padding:18px 18px 20px;border-top:3px solid var(--bg);position:relative}
+.flow .st+.st{margin-left:26px}
+.flow .st+.st:before{content:"";position:absolute;left:-26px;top:50%;width:26px;height:2px;background:var(--bg)}
+.flow .st h3{font-size:15px;margin-bottom:6px}
+.flow .st p{font-size:14px;line-height:1.4;color:var(--ash)}
+.flow .st b.n{font-family:var(--display);font-weight:400;font-size:26px;display:block;margin-bottom:6px}
+pre{font-family:Consolas,'Courier New',monospace;font-size:15px;line-height:1.55;background:var(--ink);color:var(--bg20);padding:18px 24px}
+code{font-family:Consolas,'Courier New',monospace;font-size:14px}
+ul.l{list-style:none} ul.l li{font-size:17px;line-height:1.45;padding:9px 0 9px 22px;border-bottom:1px solid var(--bg40);position:relative}
+ul.l li:before{content:"";position:absolute;left:0;top:19px;width:8px;height:2px;background:var(--bg)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:start}
+.box{border:2px solid var(--bg);padding:14px 16px;background:var(--white);font-size:15px}
+.box.f{background:var(--bg);color:var(--white)}
+.lab{font-size:12px;color:var(--ash);text-transform:uppercase;letter-spacing:.1em;font-weight:700;margin-bottom:8px}
+.note{margin-top:24px;font-size:15px;color:var(--ash);max-width:900px}
+#bar{position:absolute;left:0;bottom:0;height:4px;background:var(--bg);width:0;transition:width .25s}
+#hint{position:fixed;right:14px;bottom:10px;font-size:11px;color:#6b7478}
+@media print{
+  @page{size:1280px 720px;margin:0}
+  html,body{overflow:visible;height:auto;background:#fff}
+  #stage{position:static;transform:none!important;height:auto;overflow:visible}
+  .s{display:block!important;position:relative;height:720px;break-after:page;page-break-after:always}
+  #bar,#hint{display:none}
+}
+</style>
+</head>
+<body>
+<div id="stage">
+
+<!-- 1 Titel -->
+<section class="s dark">
+  <div class="logo w"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div style="position:absolute;left:84px;top:210px">
+    <div class="kicker">Finanskernen</div>
+    <div class="big" style="font-size:104px;line-height:1">LeanCoreERP</div>
+    <p class="sub" style="margin-top:28px">En multitenant kerne til bogføring, moms, lager og ordrer. Ét API, ét sæt regler, mange kunder.</p>
+  </div>
+  <div class="foot"><span>Implement Consulting Group · The Tech Collective</span><span>Status 3. december 2026</span></div>
+</section>
+
+<!-- 2 Idé -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Idéen</div>
+  <h2>En kerne, der holder tallene rene</h2>
+  <div class="big" style="margin-bottom:44px">Kernen ejer <i>integriteten</i>. Applikationerne bygger ovenpå.</div>
+  <div class="grid g3">
+    <div class="card"><h3>Datamodel og API</h3><p>Kernen er en datamodel plus et kommando-API. Den sikrer, at data, der kommer ind, er konsistente og lovlige.</p></div>
+    <div class="card"><h3>Teknologineutral</h3><p>Ingen UI, ingen workflow og ingen faste integrationer. Dem bygger kunden eller en partner ovenpå.</p></div>
+    <div class="card"><h3>Til små og mellemstore</h3><p>Tænkt som erstatning for ERP-rygraden hos SMV'er: finans, lager, ordrer og moms i ét sammenhængende skema.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>2</span></div>
+</section>
+
+<!-- 3 Garantier -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Hvad kernen garanterer</div>
+  <h2>Seks regler, kalderen ikke kan omgå</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Integritet hos kernen</h3><p>Et bogført bilag balancerer i alle fire valutaer, ligger i en åben periode og bruger aktive konti, gyldige dimensioner og en gyldig momskode.</p></div>
+    <div class="card"><h3>Kun kommandoer</h3><p><code>POST /v1/{ressource}:{verb}</code>. Hver kommando er atomisk og kræver en <code>Idempotency-Key</code>.</p></div>
+    <div class="card"><h3>Ingen rettelser</h3><p>Et bogført bilag ændres ikke. Det tilbageføres, og et nyt bogføres. Sporet er altid komplet.</p></div>
+    <div class="card"><h3>Hash-kæder</h3><p>Bilag, clearing, perioder, momsangivelser, lager og leverancer er hash-kædet. <code>chains:verify</code> genberegner. Kædehoveder tidsstemples dagligt.</p></div>
+    <div class="card"><h3>Fuldt resultat</h3><p>Svaret indeholder alt, der blev oprettet, inkl. bilagsnummer og genererede moms- og afrundingslinjer.</p></div>
+    <div class="card"><h3>Ændringsfeed</h3><p>Alle ændringer skrives til en outbox i samme transaktion. Apps læser dem i rækkefølge og kan afspille igen.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>3</span></div>
+</section>
+
+<!-- 4 Lag -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Datamodellen</div>
+  <h2>Tre lag med hver sine skriveregler</h2>
+  <div class="grid g3">
+    <div class="card soft"><span class="tag m">Lag 1</span><h3>Konfiguration</h3><p>Virksomheder, kontoplan, regnskabskalender, nummerserier, momskoder og -regler, dimensioner, kurser.</p><p style="margin-top:12px"><b>Skriv:</b> CRUD, versioneret med gyldighedsdato. Ændringer revideres. Ingen sletning, når noget refererer.</p></div>
+    <div class="card soft"><span class="tag m">Lag 2</span><h3>Stamdata</h3><p>Partnere, konti, dimensionsværdier, bankkonti, momsregistreringer, varer og lagre.</p><p style="margin-top:12px"><b>Skriv:</b> CRUD med <code>expected_version</code>. Deaktivér i stedet for at slette. Persondata er isoleret.</p></div>
+    <div class="card soft"><span class="tag m">Lag 3</span><h3>Transaktioner</h3><p>Bilag, åbne poster, clearing, momslinjer, lagerbevægelser, ordrer og fakturaer.</p><p style="margin-top:12px"><b>Skriv:</b> kun kommandoer. Felter har låseklasse: låst, åben i åben periode, frosset ved lukning eller vedligeholdt af systemet.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>4</span></div>
+</section>
+
+<!-- 5 Funktionalitet -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Funktionalitet</div>
+  <h2>Fra bilag til momsangivelse og lagerværdi</h2>
+  <div class="grid g4" style="gap:16px">
+    <div class="card"><h3>Bogføring</h3><p>Journal, kreditor- og debitorfakturaer, betalinger. Flere valutaer. Tilbageførsel.</p></div>
+    <div class="card"><h3>Åbne poster</h3><p>Clearing, aldring, partnersaldi.</p></div>
+    <div class="card"><h3>Perioder</h3><p>Blød og hård lukning, revaluering, årsafslutning.</p></div>
+    <div class="card"><h3>Moms</h3><p>Regelstyret momskode, EC-liste, OSS/IOSS, delvist fradrag, angivelse og afregning.</p></div>
+    <div class="card"><h3>Lager</h3><p>Glidende gennemsnit og FIFO, lot og serienumre, overførsler, reservationer, landed costs.</p></div>
+    <div class="card"><h3>Ordre-til-kontant</h3><p>Salg, indkøb, dropship, returvarer, tre-vejs matchning, kreditnotaer, e-fakturadatasæt.</p></div>
+    <div class="card"><h3>Koncern</h3><p>Flere selskaber, gruppekontoplan, intercompany fra ordre til faktura.</p></div>
+    <div class="card"><h3>Migration og compliance</h3><p>Åbningsbalancer og åbne poster med four-eyes. Opbevaring, legal holds, anonymisering.</p></div>
+  </div>
+  <div class="stat">
+    <div><span class="num">317</span><span class="t">kommandoer</span></div>
+    <div><span class="num">101</span><span class="t">ressourcer i OpenAPI</span></div>
+    <div><span class="num">80</span><span class="t">databasemigrationer</span></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>5</span></div>
+</section>
+
+<!-- 6 Bogføringsflow -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Sådan arbejder kernen</div>
+  <h2>Kalderen sender basislinjer. Kernen gør resten.</h2>
+  <div class="flow" style="margin-bottom:30px">
+    <div class="st"><b class="n">1</b><h3>Sender</h3><p>Basislinjer og en idempotensnøgle. Tenanten står i tokenet.</p></div>
+    <div class="st"><b class="n">2</b><h3>Tjekker adgang</h3><p>Tilladelse først på tokenet, så mod den virksomhed, bodyen nævner.</p></div>
+    <div class="st"><b class="n">3</b><h3>Udfylder</h3><p>Moms-, afrundings- og kursdifferencelinjer ud fra regler og konfiguration.</p></div>
+    <div class="st"><b class="n">4</b><h3>Validerer</h3><p>Lokal, gruppe- og reportingvaluta beregnes. Ubalance afvises.</p></div>
+    <div class="st"><b class="n">5</b><h3>Bogfører</h3><p>Bilagsnummer, hash-kæde og outbox i én transaktion. Svaret rummer alt.</p></div>
+  </div>
+<pre>POST /v1/journal-documents:post
+Authorization: Bearer &lt;JWT med tenant_id og permissions&gt;
+Idempotency-Key: &lt;uuid&gt;          # samme nøgle og indhold: sikkert at gentage</pre>
+  <div class="foot"><span>LeanCoreERP</span><span>6</span></div>
+</section>
+
+<!-- 7 Divider multitenant -->
+<section class="s dark">
+  <div class="logo w"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div style="position:absolute;left:84px;top:230px">
+    <div class="kicker">Multitenant</div>
+    <div class="big">Mange kunder på samme platform. <i>Ingen</i> ser hinanden.</div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>7</span></div>
+</section>
+
+<!-- 8 Isolation -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Isolation</div>
+  <h2>Tenantens grænse håndhæves i databasen, ikke kun i API'et</h2>
+  <div class="flow" style="margin-bottom:34px">
+    <div class="st"><h3>Token</h3><p>Claim <code>tenant_id</code> fra kundens identitetsudbyder.</p></div>
+    <div class="st"><h3>API</h3><p>Tenanten kommer kun fra tokenet. En anden tenant i bodyen afvises.</p></div>
+    <div class="st"><h3>Transaktion</h3><p>Tenanten sættes lokalt på forbindelsen, fra det validerede token.</p></div>
+    <div class="st"><h3>PostgreSQL</h3><p>Row-level security, tvunget. Kun rækker med tenantens id er synlige.</p></div>
+  </div>
+  <div class="grid g3">
+    <div class="card"><h3>Nøgler</h3><p><code>tenant_id</code> er første kolonne i hver nøgle og hvert indeks. Undtagelse: tenantregister og globale referencetabeller (valuta, lande, enheder).</p></div>
+    <div class="card"><h3>Roller</h3><p>API'et kører som <code>core_app</code> uden ret til at ændre låste kolonner eller slette i transaktionslaget. Migration kører som egen rolle.</p></div>
+    <div class="card"><h3>Pr. tenant</h3><p>Rate limit (600 kald pr. 60 sek.), tilladelser, hash-kæder, nummerserier og ændringsfeed. Valgfri mTLS-binding af tokenet.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>8</span></div>
+</section>
+
+<!-- 9 Tenant og companies -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Tenant, selskab og koncern</div>
+  <h2>En tenant er kunden. Selskaberne er de juridiske enheder.</h2>
+  <div class="cols">
+    <div>
+      <div class="lab">Struktur</div>
+      <div class="box f" style="margin-bottom:12px"><b>Tenant</b> · kundens isolerede miljø</div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px">
+        <div class="box"><b>Selskab A</b><br>DKK</div>
+        <div class="box"><b>Selskab B</b><br>SEK</div>
+        <div class="box"><b>Selskab C</b><br>EUR</div>
+      </div>
+      <p style="font-size:15px;color:var(--ash)">Hvert selskab har egen valuta, kontoplan, regnskabsår og perioder, nummerserier og momsregistreringer. Koncernen har en reportingvaluta.</p>
+    </div>
+    <div>
+      <div class="lab">Koncernfunktioner (bygget)</div>
+      <ul class="l">
+        <li><b>Gruppekontoplan</b> med mapping fra selskabernes konti</li>
+        <li><b>Intercompany</b> fra ordre og levering til faktura, med moms og fremmed valuta</li>
+        <li><b>Afstemning</b> af IC-poster på tværs af selskaber</li>
+        <li><b>Læsninger</b> på tværs af selskaber i en gruppe</li>
+      </ul>
+      <p style="font-size:14px;color:var(--ash);margin-top:12px">Selve konsolideringskørslen er ikke i første udgave. Kernen leverer data til den.</p>
+    </div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>9</span></div>
+</section>
+
+<!-- 10 Livscyklus -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Tenantens livscyklus</div>
+  <h2>Fra øvetenant til drift, og til den lukkes ned</h2>
+  <div class="flow" style="margin-bottom:30px">
+    <div class="st"><h3>Oprettes</h3><p>Operatøren opretter tenant og selskab med platformværktøjet.</p></div>
+    <div class="st"><h3>REHEARSAL</h3><p>Øvetenant til testbogføring, hel momsperiode og migrationsprøve.</p></div>
+    <div class="st"><h3>Landepakke</h3><p>Kontoplan, momsindhold, serier og opbevaringsregler lægges ind.</p></div>
+    <div class="st"><h3>Aktiveres</h3><p>Kræver roller og serier. Kernen viser, hvad der mangler.</p></div>
+    <div class="st"><h3>Drift</h3><p>Daglig tidsstempling af kædehoveder.</p></div>
+  </div>
+  <div class="grid g3" style="gap:18px">
+    <div class="card"><span class="tag">Formål</span><h3>PRODUCTION, REHEARSAL, TEST</h3><p>En PRODUCTION-tenant tager kun signerede pakker i tilstand RELEASED.</p></div>
+    <div class="card"><span class="tag">Bygget</span><h3>Opsætning og aktivering</h3><p>Tenant, selskab, pakke, kurser, aktivering og planlagt tidsstempling.</p></div>
+    <div class="card"><span class="tag o">Designet, ikke bygget</span><h3>Eksport og sletning</h3><p>Fuld tenanteksport og sletning kræver kvitteret eksport, ingen legal hold, to godkendere og ventetid.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>10</span></div>
+</section>
+
+<!-- 11 Landepakker -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Lande og regler</div>
+  <h2>Kernen har mekanismerne. Landepakkerne har indholdet.</h2>
+  <div class="cols">
+    <ul class="l">
+      <li><b>Kernen ejer</b> pakkeformat, apply-motor og en lukket liste af adfærdsvalg</li>
+      <li><b>Pakken ejer</b> kontoplan, momskoder og -regler, bokse, serier, opbevaringsregler og dens juridiske verifikation</li>
+      <li><b>En pakke kan vælge</b> adfærd, kernen allerede har. Aldrig tilføje ny</li>
+      <li><b>Brugerens ændringer</b> overskrives aldrig ved opdatering</li>
+    </ul>
+    <div>
+      <div class="lab">Lag i pakkerne</div>
+      <div class="box" style="margin-bottom:8px"><b>STD_*</b> · standarder (SAF-T, EN 16931, ISO 20022)</div>
+      <div class="box" style="margin-bottom:8px"><b>EU_VAT</b> · momsdirektivet</div>
+      <div class="box" style="margin-bottom:8px"><b>DK</b> · landepakke (DE og SE som stresstest i designet)</div>
+      <div class="box" style="border-style:dashed;background:transparent"><b>Tenantens egne ændringer</b> · almindelig konfiguration</div>
+      <p style="font-size:14px;color:var(--ash);margin-top:14px">Status: DK-pakken er DRAFT. Den kan ikke tages i brug i en PRODUCTION-tenant, før en navngiven reviewer har verificeret den.</p>
+    </div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>11</span></div>
+</section>
+
+<!-- 12 Anvendelse -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Hvordan den tænkes anvendt</div>
+  <h2>Kernen i midten, kundens systemer og apps rundt om</h2>
+  <div style="display:grid;grid-template-columns:1fr 130px 1.1fr 130px 1fr;align-items:center;margin-bottom:30px">
+    <div class="box" style="padding:18px"><div class="lab">Skriver og læser</div>Webshop, ordresystem, bank, egen frontend, workflow</div>
+    <div style="text-align:center;font-size:12px;color:var(--ash);line-height:1.4">kommandoer<br><span style="font-size:24px;color:var(--bg)">&rarr;</span><br>læsninger<br><span style="font-size:24px;color:var(--bg)">&larr;</span></div>
+    <div class="box f" style="padding:22px;text-align:center"><div style="font-family:var(--display);font-size:28px">LeanCoreERP</div><div style="font-size:13px;margin-top:6px;color:var(--bg20)">Kommando-API · læse-API · PostgreSQL</div></div>
+    <div style="text-align:center;font-size:12px;color:var(--ash);line-height:1.4">ændringsfeed<br><span style="font-size:24px;color:var(--bg)">&rarr;</span></div>
+    <div class="box" style="padding:18px"><div class="lab">Lytter</div>Apps, rapportering, data warehouse, faktura- og indberetningstjenester</div>
+  </div>
+  <div class="grid g3" style="gap:18px">
+    <div class="card"><h3>Apps udvider</h3><p>En app registreres og får navnerum, egne felter på stamdata og dokumenter og abonnementer på feedet. Felterne er uden for hash og bruges aldrig af en kerneregel.</p></div>
+    <div class="card"><h3>Kernen leverer data</h3><p>Datasæt til e-faktura (EN 16931), SAF-T og momsangivelse samt forsyning og efterspørgsel til ATP og MRP.</p></div>
+    <div class="card"><h3>Uden for kernen</h3><p>Udstedelse og afsendelse af fakturaer, bankfiler, selve momsindberetningen, UI og webhooks.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>12</span></div>
+</section>
+
+<!-- 13 Scenarier -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Tænkte anvendelser</div>
+  <h2>Tre måder at bruge kernen på</h2>
+  <div class="grid g3">
+    <div class="card"><span class="tag m">1</span><h3>ERP-rygrad for en SMV</h3><p>Kundens webshop, lager og bank skriver direkte til kernen. Økonomi bruger en frontend, der kalder API'et. Moms, lager og hovedbog er ét regnskab uden synkronisering imellem.</p></div>
+    <div class="card"><span class="tag m">2</span><h3>Koncern med flere selskaber</h3><p>Ét tenant, flere selskaber i flere lande. Intercompany bogføres med moms og valuta på begge sider og afstemmes. Gruppekontoplan giver fælles rapportering.</p></div>
+    <div class="card"><span class="tag m">3</span><h3>Implementeringspartner</h3><p>Implement/TTC driver flere kunders tenants på samme platform, øver hver onboarding i REHEARSAL og aktiverer først, når tallene stemmer med kundens trial balance.</p></div>
+  </div>
+  <p class="note">Scenarierne følger af kernens design (multitenant, API først, apps udenfor). De er ikke dokumenterede kundecases.</p>
+  <div class="foot"><span>LeanCoreERP</span><span>13</span></div>
+</section>
+
+<!-- 14 Onboarding -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Onboarding</div>
+  <h2>Ti trin fra tom database til første rigtige bilag</h2>
+  <div class="cols" style="gap:40px">
+    <ul class="l">
+      <li><b>1</b> Database, skema og SQL-kontrol</li>
+      <li><b>2</b> API deployet med identitetsudbyder og cursor-nøgle</li>
+      <li><b>3</b> Tenant i REHEARSAL, selskab, pakke, kurser</li>
+      <li><b>4</b> Tokens med tenant og mindst mulige tilladelser</li>
+      <li><b>5</b> Stamdata: partnere, varer, lagre, betalingsbetingelser</li>
+    </ul>
+    <ul class="l">
+      <li><b>6</b> Testbogføring og en hel momsperiode</li>
+      <li><b>7</b> Migration af åbningsbalancer og åbne poster</li>
+      <li><b>8</b> Fejlhåndtering og genforsøg med samme nøgle</li>
+      <li><b>9</b> PRODUCTION-tenant med signeret, frigivet pakke</li>
+      <li><b>10</b> Aktivering, go-live og daglig tidsstempling</li>
+    </ul>
+  </div>
+  <p class="note">Roller: operatør (Implement/TTC), identitetsadministrator, integrationsudvikler og økonomiansvarlig hos kunden. Se onboarding-guiden.</p>
+  <div class="foot"><span>LeanCoreERP</span><span>14</span></div>
+</section>
+
+<!-- 15 Status -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Status</div>
+  <h2>Hvad der er bygget, og hvad kunden ikke kan regne med endnu</h2>
+  <div class="grid g3">
+    <div class="card"><span class="tag">Bygget</span><p style="margin-bottom:8px"><b>Kerne og flow</b></p><p>Bogføring, clearing, perioder og revaluering, moms, lager, ordre-til-kontant, intercompany, migration af åbningsbalancer, apps og ændringsfeed, læsning af opsætning, kontrol af hash-kæder.</p></div>
+    <div class="card"><span class="tag m">Delvist</span><p style="margin-bottom:8px"><b>Kræver mere</b></p><p>DK-pakken er DRAFT. Anchors mangler certifikatkæde og rigtig tidsstempelmyndighed. Fakturadatasæt findes, men ikke selve udstedelsen. Kurser oprettes kun via platformværktøjet.</p></div>
+    <div class="card"><span class="tag o">Ikke bygget</span><p style="margin-bottom:8px"><b>Mangler</b></p><p>Tenanteksport og -sletning, planlagt anonymisering, migration af historik, betalingsfiler og bankafstemning, kontantmoms, batchkommando og delt rate limit.</p></div>
+  </div>
+  <p class="note">Detaljer og kommandokatalog står i onboarding-guiden, afsnit 10 og bilag A.</p>
+  <div class="foot"><span>LeanCoreERP</span><span>15</span></div>
+</section>
+
+<!-- 16 Slut -->
+<section class="s dark">
+  <div class="logo w"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div style="position:absolute;left:84px;top:200px">
+    <div class="kicker">Næste skridt</div>
+    <div class="big">En øvetenant, en momsperiode og en afstemning mod jeres <i>trial balance</i>.</div>
+    <p class="sub" style="margin-top:30px">Så ser vi, om tallene stemmer, inden noget går i produktion.</p>
+  </div>
+  <div class="foot"><span>Implement Consulting Group · The Tech Collective</span><span>16</span></div>
+</section>
+
+<div id="bar"></div>
+</div>
+<div id="hint">← → eller klik · F: fuld skærm · P: udskriv/PDF</div>
+<script>
+(function(){
+  var st=document.getElementById('stage'), S=[].slice.call(document.querySelectorAll('.s')), bar=document.getElementById('bar'), i=0;
+  function fit(){var k=Math.min(innerWidth/1280,innerHeight/720);st.style.transform='translate(-50%,-50%) scale('+k+')'}
+  function show(n){i=Math.max(0,Math.min(S.length-1,n));S.forEach(function(s,j){s.classList.toggle('on',j===i)});bar.style.width=((i+1)/S.length*100)+'%';bar.style.background=S[i].classList.contains('dark')?'#B9C7C2':'#67817F';history.replaceState(null,'','#'+(i+1))}
+  addEventListener('resize',fit);fit();
+  addEventListener('keydown',function(e){
+    if(['ArrowRight','PageDown',' ','Enter'].indexOf(e.key)>-1){e.preventDefault();show(i+1)}
+    else if(['ArrowLeft','PageUp','Backspace'].indexOf(e.key)>-1){e.preventDefault();show(i-1)}
+    else if(e.key==='Home')show(0);else if(e.key==='End')show(S.length-1);
+    else if(e.key==='f'||e.key==='F'){document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
+    else if(e.key==='p'||e.key==='P')print();
+  });
+  addEventListener('click',function(e){show(e.clientX>innerWidth/2?i+1:i-1)});
+  var x0;addEventListener('touchstart',function(e){x0=e.touches[0].clientX});
+  addEventListener('touchend',function(e){var d=e.changedTouches[0].clientX-x0;if(Math.abs(d)>40)show(d<0?i+1:i-1)});
+  show((parseInt(location.hash.slice(1),10)||1)-1);
+})();
+</script>
+</body>
+</html>

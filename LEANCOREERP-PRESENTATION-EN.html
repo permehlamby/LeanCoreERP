@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeanCoreERP – the core</title>
+<style>
+:root{
+  --bg:#67817F; --gg:#B9C7C2; --ink:#1F2023; --ash:#30373B; --grey:#A8A5A1; --off:#F8F5E7; --white:#fff;
+  --bg60:#A4B3B2; --bg40:#C2CDCC; --bg20:#E1E6E5;
+  --display:'Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif; --body:Arial,Helvetica,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#1F2023;overflow:hidden;font-family:var(--body);color:var(--ink)}
+#stage{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform-origin:center center;background:var(--off);overflow:hidden}
+.s{position:absolute;inset:0;padding:72px 84px 64px;display:none;background:var(--off)}
+.s.on{display:block}
+.s.dark{background:var(--bg);color:var(--white)}
+.logo{position:absolute;top:30px;right:40px;text-align:right;line-height:1;color:var(--ink);font-family:var(--body)}
+.logo b{display:block;font-size:20px;letter-spacing:.08em;font-weight:700}
+.logo span{display:block;font-size:8.5px;letter-spacing:.2em;margin-top:4px}
+.logo.w{color:var(--white)}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--bg);font-weight:700;margin-bottom:10px}
+.dark .kicker{color:var(--gg)}
+h2{font-size:34px;line-height:1.15;font-weight:700;max-width:900px;margin-bottom:34px}
+.big{font-family:var(--display);font-weight:400;font-size:54px;line-height:1.15;max-width:960px}
+.big i{font-style:italic}
+p{font-size:19px;line-height:1.5}
+.sub{font-size:22px;line-height:1.45;max-width:760px}
+.foot{position:absolute;left:84px;bottom:24px;right:84px;display:flex;justify-content:space-between;font-size:11px;color:var(--grey)}
+.dark .foot{color:var(--bg20)}
+.grid{display:grid;gap:22px}
+.g3{grid-template-columns:repeat(3,1fr)} .g4{grid-template-columns:repeat(4,1fr)}
+.card{background:var(--white);padding:22px 24px;border-top:3px solid var(--bg)}
+.card h3{font-size:18px;margin-bottom:8px}
+.card p{font-size:15.5px;line-height:1.45;color:var(--ash)}
+.card.soft{background:var(--bg20)}
+.tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;margin-bottom:10px;background:var(--bg);color:var(--white)}
+.tag.o{background:transparent;color:var(--ash);border:1px solid var(--grey)}
+.tag.m{background:var(--bg40);color:var(--ink)}
+.num{font-family:var(--display);font-size:40px;line-height:1;color:var(--ink)}
+.stat{display:flex;gap:56px;margin-top:30px}
+.stat div span.t{display:block;font-size:13px;color:var(--ash);margin-top:6px}
+.flow{display:flex;align-items:stretch}
+.flow .st{flex:1;background:var(--white);padding:18px 18px 20px;border-top:3px solid var(--bg);position:relative}
+.flow .st+.st{margin-left:26px}
+.flow .st+.st:before{content:"";position:absolute;left:-26px;top:50%;width:26px;height:2px;background:var(--bg)}
+.flow .st h3{font-size:15px;margin-bottom:6px}
+.flow .st p{font-size:14px;line-height:1.4;color:var(--ash)}
+.flow .st b.n{font-family:var(--display);font-weight:400;font-size:26px;display:block;margin-bottom:6px}
+pre{font-family:Consolas,'Courier New',monospace;font-size:15px;line-height:1.55;background:var(--ink);color:var(--bg20);padding:18px 24px}
+code{font-family:Consolas,'Courier New',monospace;font-size:14px}
+ul.l{list-style:none} ul.l li{font-size:17px;line-height:1.45;padding:9px 0 9px 22px;border-bottom:1px solid var(--bg40);position:relative}
+ul.l li:before{content:"";position:absolute;left:0;top:19px;width:8px;height:2px;background:var(--bg)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:start}
+.box{border:2px solid var(--bg);padding:14px 16px;background:var(--white);font-size:15px}
+.box.f{background:var(--bg);color:var(--white)}
+.lab{font-size:12px;color:var(--ash);text-transform:uppercase;letter-spacing:.1em;font-weight:700;margin-bottom:8px}
+.note{margin-top:24px;font-size:15px;color:var(--ash);max-width:900px}
+#bar{position:absolute;left:0;bottom:0;height:4px;background:var(--bg);width:0;transition:width .25s}
+#hint{position:fixed;right:14px;bottom:10px;font-size:11px;color:#6b7478}
+@media print{
+  @page{size:1280px 720px;margin:0}
+  html,body{overflow:visible;height:auto;background:#fff}
+  #stage{position:static;transform:none!important;height:auto;overflow:visible}
+  .s{display:block!important;position:relative;height:720px;break-after:page;page-break-after:always}
+  #bar,#hint{display:none}
+}
+</style>
+</head>
+<body>
+<div id="stage">
+
+<!-- 1 Title -->
+<section class="s dark">
+  <div class="logo w"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div style="position:absolute;left:84px;top:210px">
+    <div class="kicker">The finance core</div>
+    <div class="big" style="font-size:104px;line-height:1">LeanCoreERP</div>
+    <p class="sub" style="margin-top:28px">A multi-tenant core for accounting, VAT, inventory and orders. One API, one set of rules, many customers.</p>
+  </div>
+  <div class="foot"><span>Implement Consulting Group · The Tech Collective</span><span>Status 3 December 2026</span></div>
+</section>
+
+<!-- 2 Idea -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">The idea</div>
+  <h2>A core that keeps the numbers clean</h2>
+  <div class="big" style="margin-bottom:44px">The core owns <i>integrity</i>. Applications build on top.</div>
+  <div class="grid g3">
+    <div class="card"><h3>Data model and API</h3><p>The core is a data model plus a command API. It guarantees that the data entering it is consistent and compliant.</p></div>
+    <div class="card"><h3>Technology-neutral</h3><p>No UI, no workflow and no fixed integrations. The customer or a partner builds those on top.</p></div>
+    <div class="card"><h3>For small and mid-sized companies</h3><p>Designed to replace the ERP backbone of SMEs: finance, inventory, orders and VAT in one coherent schema.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>2</span></div>
+</section>
+
+<!-- 3 Guarantees -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">What the core guarantees</div>
+  <h2>Six rules the caller cannot bypass</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Integrity in the core</h3><p>A posted document balances in all four currencies, sits in an open period and uses active accounts, valid dimensions and a valid tax code.</p></div>
+    <div class="card"><h3>Commands only</h3><p><code>POST /v1/{resource}:{verb}</code>. Every command is atomic and requires an <code>Idempotency-Key</code>.</p></div>
+    <div class="card"><h3>No edits</h3><p>A posted document is never changed. It is reversed and a new one is posted. The trail is always complete.</p></div>
+    <div class="card"><h3>Hash chains</h3><p>Documents, clearings, periods, VAT returns, stock and fulfilment are hash-chained. <code>chains:verify</code> recomputes them. Chain heads are timestamped daily.</p></div>
+    <div class="card"><h3>Full result</h3><p>The response contains everything that was created, including the document number and the generated VAT and rounding lines.</p></div>
+    <div class="card"><h3>Change feed</h3><p>Every change is written to an outbox in the same transaction. Apps read changes in order and can replay them.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>3</span></div>
+</section>
+
+<!-- 4 Layers -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">The data model</div>
+  <h2>Three layers, each with its own write rules</h2>
+  <div class="grid g3">
+    <div class="card soft"><span class="tag m">Layer 1</span><h3>Configuration</h3><p>Companies, chart of accounts, fiscal calendar, number series, tax codes and rules, dimensions, rates.</p><p style="margin-top:12px"><b>Write:</b> CRUD, versioned with an effective date. Changes are audited. No deletion once referenced.</p></div>
+    <div class="card soft"><span class="tag m">Layer 2</span><h3>Master data</h3><p>Partners, accounts, dimension values, bank accounts, tax registrations, items and warehouses.</p><p style="margin-top:12px"><b>Write:</b> CRUD with <code>expected_version</code>. Deactivate instead of delete. Personal data is isolated.</p></div>
+    <div class="card soft"><span class="tag m">Layer 3</span><h3>Transactions</h3><p>Documents, open items, clearings, tax lines, stock movements, orders and invoices.</p><p style="margin-top:12px"><b>Write:</b> commands only. Fields carry a lock class: locked, open while the period is open, frozen at close, or maintained by the system.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>4</span></div>
+</section>
+
+<!-- 5 Functionality -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Functionality</div>
+  <h2>From document to VAT return and stock value</h2>
+  <div class="grid g4" style="gap:16px">
+    <div class="card"><h3>Posting</h3><p>Journals, payables and receivables invoices, payments. Multiple currencies. Reversal.</p></div>
+    <div class="card"><h3>Open items</h3><p>Clearing, ageing, partner balances.</p></div>
+    <div class="card"><h3>Periods</h3><p>Soft and hard close, revaluation, year-end close.</p></div>
+    <div class="card"><h3>VAT</h3><p>Rule-driven tax code, EC list, OSS/IOSS, partial deduction, return and settlement.</p></div>
+    <div class="card"><h3>Inventory</h3><p>Moving average and FIFO, lots and serial numbers, transfers, reservations, landed costs.</p></div>
+    <div class="card"><h3>Order-to-cash</h3><p>Sales, purchasing, dropship, returns, three-way matching, credit notes, e-invoice data set.</p></div>
+    <div class="card"><h3>Group</h3><p>Multiple companies, group chart of accounts, intercompany from order to invoice.</p></div>
+    <div class="card"><h3>Migration and compliance</h3><p>Opening balances and open items with four-eyes approval. Retention, legal holds, anonymisation.</p></div>
+  </div>
+  <div class="stat">
+    <div><span class="num">317</span><span class="t">commands</span></div>
+    <div><span class="num">101</span><span class="t">resources in OpenAPI</span></div>
+    <div><span class="num">80</span><span class="t">database migrations</span></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>5</span></div>
+</section>
+
+<!-- 6 Posting flow -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">How the core works</div>
+  <h2>The caller sends base lines. The core does the rest.</h2>
+  <div class="flow" style="margin-bottom:30px">
+    <div class="st"><b class="n">1</b><h3>Send</h3><p>Base lines and an idempotency key. The tenant is in the token.</p></div>
+    <div class="st"><b class="n">2</b><h3>Check access</h3><p>Permission first on the token alone, then against the company named in the body.</p></div>
+    <div class="st"><b class="n">3</b><h3>Complete</h3><p>VAT, rounding and exchange-difference lines from rules and configuration.</p></div>
+    <div class="st"><b class="n">4</b><h3>Validate</h3><p>Local, group and reporting currency amounts are computed. Imbalance is rejected.</p></div>
+    <div class="st"><b class="n">5</b><h3>Post</h3><p>Document number, hash chain and outbox in one transaction. The response holds everything.</p></div>
+  </div>
+<pre>POST /v1/journal-documents:post
+Authorization: Bearer &lt;JWT with tenant_id and permissions&gt;
+Idempotency-Key: &lt;uuid&gt;          # same key and content: safe to repeat</pre>
+  <div class="foot"><span>LeanCoreERP</span><span>6</span></div>
+</section>
+
+<!-- 7 Divider multi-tenant -->
+<section class="s dark">
+  <div class="logo w"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div style="position:absolute;left:84px;top:230px">
+    <div class="kicker">Multi-tenant</div>
+    <div class="big">Many customers on one platform. <i>None</i> sees another.</div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>7</span></div>
+</section>
+
+<!-- 8 Isolation -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Isolation</div>
+  <h2>The tenant boundary is enforced in the database, not only in the API</h2>
+  <div class="flow" style="margin-bottom:34px">
+    <div class="st"><h3>Token</h3><p>Claim <code>tenant_id</code> from the customer's identity provider.</p></div>
+    <div class="st"><h3>API</h3><p>The tenant comes only from the token. A different tenant in the body is rejected.</p></div>
+    <div class="st"><h3>Transaction</h3><p>The tenant is set locally on the connection, from the validated token.</p></div>
+    <div class="st"><h3>PostgreSQL</h3><p>Row-level security, forced. Only rows carrying the tenant's id are visible.</p></div>
+  </div>
+  <div class="grid g3">
+    <div class="card"><h3>Keys</h3><p><code>tenant_id</code> is the first column of every key and index. Exceptions: the tenant registry and global reference tables (currencies, countries, units).</p></div>
+    <div class="card"><h3>Roles</h3><p>The API runs as <code>core_app</code>, with no right to change locked columns or delete in the transaction layer. Migrations run under their own role.</p></div>
+    <div class="card"><h3>Per tenant</h3><p>Rate limit (600 calls per 60 s), permissions, hash chains, number series and change feed. Optional mTLS binding of the token.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>8</span></div>
+</section>
+
+<!-- 9 Tenant and companies -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Tenant, company and group</div>
+  <h2>A tenant is the customer. Companies are the legal entities.</h2>
+  <div class="cols">
+    <div>
+      <div class="lab">Structure</div>
+      <div class="box f" style="margin-bottom:12px"><b>Tenant</b> · the customer's isolated environment</div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px">
+        <div class="box"><b>Company A</b><br>DKK</div>
+        <div class="box"><b>Company B</b><br>SEK</div>
+        <div class="box"><b>Company C</b><br>EUR</div>
+      </div>
+      <p style="font-size:15px;color:var(--ash)">Each company has its own currency, chart of accounts, fiscal years and periods, number series and VAT registrations. The group has one reporting currency.</p>
+    </div>
+    <div>
+      <div class="lab">Group functions (built)</div>
+      <ul class="l">
+        <li><b>Group chart of accounts</b> with mapping from the companies' accounts</li>
+        <li><b>Intercompany</b> from order and delivery to invoice, with VAT and foreign currency</li>
+        <li><b>Reconciliation</b> of IC items across companies</li>
+        <li><b>Reads</b> across the companies of a group</li>
+      </ul>
+      <p style="font-size:14px;color:var(--ash);margin-top:12px">The consolidation run itself is not in the first release. The core supplies the data for it.</p>
+    </div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>9</span></div>
+</section>
+
+<!-- 10 Lifecycle -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Tenant lifecycle</div>
+  <h2>From rehearsal tenant to operation, and to shutdown</h2>
+  <div class="flow" style="margin-bottom:30px">
+    <div class="st"><h3>Created</h3><p>The operator creates tenant and company with the platform tool.</p></div>
+    <div class="st"><h3>REHEARSAL</h3><p>A practice tenant for test postings, a full VAT period and a migration trial.</p></div>
+    <div class="st"><h3>Country package</h3><p>Chart of accounts, VAT content, series and retention rules are loaded.</p></div>
+    <div class="st"><h3>Activated</h3><p>Requires roles and series. The core shows what is missing.</p></div>
+    <div class="st"><h3>Operation</h3><p>Daily timestamping of chain heads.</p></div>
+  </div>
+  <div class="grid g3" style="gap:18px">
+    <div class="card"><span class="tag">Purpose</span><h3>PRODUCTION, REHEARSAL, TEST</h3><p>A PRODUCTION tenant accepts only signed packages in state RELEASED.</p></div>
+    <div class="card"><span class="tag">Built</span><h3>Set-up and activation</h3><p>Tenant, company, package, rates, activation and scheduled timestamping.</p></div>
+    <div class="card"><span class="tag o">Designed, not built</span><h3>Export and deletion</h3><p>Full tenant export and deletion require an acknowledged export, no legal hold, two approvers and a waiting period.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>10</span></div>
+</section>
+
+<!-- 11 Country packages -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Countries and rules</div>
+  <h2>The core has the mechanisms. Country packages have the content.</h2>
+  <div class="cols">
+    <ul class="l">
+      <li><b>The core owns</b> the package format, the apply engine and a closed list of behaviour switches</li>
+      <li><b>The package owns</b> chart of accounts, tax codes and rules, boxes, series, retention rules and their legal verification</li>
+      <li><b>A package can select</b> behaviour the core already has. It never adds new behaviour</li>
+      <li><b>User changes</b> are never overwritten on update</li>
+    </ul>
+    <div>
+      <div class="lab">Package layers</div>
+      <div class="box" style="margin-bottom:8px"><b>STD_*</b> · standards (SAF-T, EN 16931, ISO 20022)</div>
+      <div class="box" style="margin-bottom:8px"><b>EU_VAT</b> · the VAT directive</div>
+      <div class="box" style="margin-bottom:8px"><b>DK</b> · country package (DE and SE as stress tests in the design)</div>
+      <div class="box" style="border-style:dashed;background:transparent"><b>Tenant's own changes</b> · ordinary configuration</div>
+      <p style="font-size:14px;color:var(--ash);margin-top:14px">Status: the DK package is DRAFT. It cannot be used in a PRODUCTION tenant until a named reviewer has verified it.</p>
+    </div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>11</span></div>
+</section>
+
+<!-- 12 Usage -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">How it is meant to be used</div>
+  <h2>The core in the middle, the customer's systems and apps around it</h2>
+  <div style="display:grid;grid-template-columns:1fr 130px 1.1fr 130px 1fr;align-items:center;margin-bottom:30px">
+    <div class="box" style="padding:18px"><div class="lab">Writes and reads</div>Web shop, order system, bank, own front end, workflow</div>
+    <div style="text-align:center;font-size:12px;color:var(--ash);line-height:1.4">commands<br><span style="font-size:24px;color:var(--bg)">&rarr;</span><br>reads<br><span style="font-size:24px;color:var(--bg)">&larr;</span></div>
+    <div class="box f" style="padding:22px;text-align:center"><div style="font-family:var(--display);font-size:28px">LeanCoreERP</div><div style="font-size:13px;margin-top:6px;color:var(--bg20)">Command API · read API · PostgreSQL</div></div>
+    <div style="text-align:center;font-size:12px;color:var(--ash);line-height:1.4">change feed<br><span style="font-size:24px;color:var(--bg)">&rarr;</span></div>
+    <div class="box" style="padding:18px"><div class="lab">Listens</div>Apps, reporting, data warehouse, invoicing and filing services</div>
+  </div>
+  <div class="grid g3" style="gap:18px">
+    <div class="card"><h3>Apps extend</h3><p>An app is registered and gets a namespace, its own fields on master data and documents, and subscriptions to the feed. The fields sit outside the hash and no core rule uses them.</p></div>
+    <div class="card"><h3>The core supplies data</h3><p>Data sets for e-invoice (EN 16931), SAF-T and VAT return, plus supply and demand for ATP and MRP.</p></div>
+    <div class="card"><h3>Outside the core</h3><p>Issuing and sending invoices, bank files, the VAT filing itself, UI and webhooks.</p></div>
+  </div>
+  <div class="foot"><span>LeanCoreERP</span><span>12</span></div>
+</section>
+
+<!-- 13 Scenarios -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Intended uses</div>
+  <h2>Three ways to use the core</h2>
+  <div class="grid g3">
+    <div class="card"><span class="tag m">1</span><h3>ERP backbone for an SME</h3><p>The customer's web shop, warehouse and bank write directly to the core. Finance uses a front end that calls the API. VAT, inventory and ledger are one set of books with no synchronisation between them.</p></div>
+    <div class="card"><span class="tag m">2</span><h3>Group with several companies</h3><p>One tenant, several companies in several countries. Intercompany is posted with VAT and currency on both sides and reconciled. The group chart of accounts gives joint reporting.</p></div>
+    <div class="card"><span class="tag m">3</span><h3>Implementation partner</h3><p>Implement/TTC runs several customers' tenants on one platform, rehearses each onboarding in REHEARSAL and activates only when the numbers match the customer's trial balance.</p></div>
+  </div>
+  <p class="note">The scenarios follow from the core's design (multi-tenant, API first, apps outside). They are not documented customer cases.</p>
+  <div class="foot"><span>LeanCoreERP</span><span>13</span></div>
+</section>
+
+<!-- 14 Onboarding -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Onboarding</div>
+  <h2>Ten steps from empty database to first live document</h2>
+  <div class="cols" style="gap:40px">
+    <ul class="l">
+      <li><b>1</b> Database, schema and SQL check</li>
+      <li><b>2</b> API deployed with identity provider and cursor key</li>
+      <li><b>3</b> Tenant in REHEARSAL, company, package, rates</li>
+      <li><b>4</b> Tokens with tenant and least-privilege permissions</li>
+      <li><b>5</b> Master data: partners, items, warehouses, payment terms</li>
+    </ul>
+    <ul class="l">
+      <li><b>6</b> Test postings and a full VAT period</li>
+      <li><b>7</b> Migration of opening balances and open items</li>
+      <li><b>8</b> Error handling and retries with the same key</li>
+      <li><b>9</b> PRODUCTION tenant with a signed, released package</li>
+      <li><b>10</b> Activation, go-live and daily timestamping</li>
+    </ul>
+  </div>
+  <p class="note">Roles: operator (Implement/TTC), identity administrator, integration developer and finance lead at the customer. See the onboarding guide.</p>
+  <div class="foot"><span>LeanCoreERP</span><span>14</span></div>
+</section>
+
+<!-- 15 Status -->
+<section class="s">
+  <div class="logo"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div class="kicker">Status</div>
+  <h2>What is built, and what the customer cannot rely on yet</h2>
+  <div class="grid g3">
+    <div class="card"><span class="tag">Built</span><p style="margin-bottom:8px"><b>Core and flows</b></p><p>Posting, clearing, periods and revaluation, VAT, inventory, order-to-cash, intercompany, migration of opening balances, apps and change feed, reads of the set-up, hash chain verification.</p></div>
+    <div class="card"><span class="tag m">Partial</span><p style="margin-bottom:8px"><b>Needs more</b></p><p>The DK package is DRAFT. Anchors lack a certificate chain and a real timestamp authority. The invoice data set exists, but not the issuing itself. Rates are created only through the platform tool.</p></div>
+    <div class="card"><span class="tag o">Not built</span><p style="margin-bottom:8px"><b>Missing</b></p><p>Tenant export and deletion, scheduled anonymisation, migration of history, payment files and bank reconciliation, cash-basis VAT, batch command and shared rate limit.</p></div>
+  </div>
+  <p class="note">Details and the command catalogue are in the onboarding guide, section 10 and appendix A.</p>
+  <div class="foot"><span>LeanCoreERP</span><span>15</span></div>
+</section>
+
+<!-- 16 Closing -->
+<section class="s dark">
+  <div class="logo w"><b>IMPLEMENT</b><span>CONSULTING GROUP_</span></div>
+  <div style="position:absolute;left:84px;top:200px">
+    <div class="kicker">Next step</div>
+    <div class="big">A rehearsal tenant, a VAT period and a reconciliation against your <i>trial balance</i>.</div>
+    <p class="sub" style="margin-top:30px">Then we see whether the numbers agree, before anything goes live.</p>
+  </div>
+  <div class="foot"><span>Implement Consulting Group · The Tech Collective</span><span>16</span></div>
+</section>
+
+<div id="bar"></div>
+</div>
+<div id="hint">← → or click · F: full screen · P: print/PDF</div>
+<script>
+(function(){
+  var st=document.getElementById('stage'), S=[].slice.call(document.querySelectorAll('.s')), bar=document.getElementById('bar'), i=0;
+  function fit(){var k=Math.min(innerWidth/1280,innerHeight/720);st.style.transform='translate(-50%,-50%) scale('+k+')'}
+  function show(n){i=Math.max(0,Math.min(S.length-1,n));S.forEach(function(s,j){s.classList.toggle('on',j===i)});bar.style.width=((i+1)/S.length*100)+'%';bar.style.background=S[i].classList.contains('dark')?'#B9C7C2':'#67817F';history.replaceState(null,'','#'+(i+1))}
+  addEventListener('resize',fit);fit();
+  addEventListener('keydown',function(e){
+    if(['ArrowRight','PageDown',' ','Enter'].indexOf(e.key)>-1){e.preventDefault();show(i+1)}
+    else if(['ArrowLeft','PageUp','Backspace'].indexOf(e.key)>-1){e.preventDefault();show(i-1)}
+    else if(e.key==='Home')show(0);else if(e.key==='End')show(S.length-1);
+    else if(e.key==='f'||e.key==='F'){document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
+    else if(e.key==='p'||e.key==='P')print();
+  });
+  addEventListener('click',function(e){show(e.clientX>innerWidth/2?i+1:i-1)});
+  var x0;addEventListener('touchstart',function(e){x0=e.touches[0].clientX});
+  addEventListener('touchend',function(e){var d=e.changedTouches[0].clientX-x0;if(Math.abs(d)>40)show(d<0?i+1:i-1)});
+  show((parseInt(location.hash.slice(1),10)||1)-1);
+})();
+</script>
+</body>
+</html>
