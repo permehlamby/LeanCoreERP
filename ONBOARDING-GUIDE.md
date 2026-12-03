@@ -1,6 +1,6 @@
 # Onboarding-guide: finance-core til en ny kunde
 
-Status: 2026-12-02, branch `implementation`. Guiden beskriver det, der er bygget i koden, og siger tydeligt, hvad der ikke er. Den er teknisk og henvender sig til kundens integrations- og økonomiansvarlige samt til den operatør, der sætter tenanten op.
+Status: 2026-12-03, branch `implementation`. Guiden beskriver det, der er bygget i koden, og siger tydeligt, hvad der ikke er. Den er opdateret med sporene til og med F-IMPL-159 (IC, returvarer, e-fakturadatasæt og lager). Den er teknisk og henvender sig til kundens integrations- og økonomiansvarlige samt til den operatør, der sætter tenanten op.
 
 Kildehenvisninger i parentes (`06`, `09`, ...) er specifikationsfilerne i repositoriet. Hvor guiden og en spec er uenige, er koden og `api/openapi.json` (se afsnit 11) afgørende.
 
@@ -57,7 +57,7 @@ financecore-platform db migrate --dry-run
 financecore-platform db migrate
 ```
 
-`db migrate` anvender de nummererede filer i `db/migrations` (nu 0001 til 0074), én gang hver og i rækkefølge. Filen `db/dist/finance-core-schema.sql` er kun til en tom database. Efter migrationen køres `db/tests/001_protection.sql` i databasen som kontrol.
+`db migrate` anvender de nummererede filer i `db/migrations` (nu 0001 til 0080; 0079 er IC-leverancer og 0080 sælgers adresse og kontohaver til e-fakturadatasættet), én gang hver og i rækkefølge. Filen `db/dist/finance-core-schema.sql` er kun til en tom database. Efter migrationen køres `db/tests/001_protection.sql` i databasen som kontrol.
 
 ### 3.3 Tenant, company, pakke, kurser, aktivering
 
@@ -280,7 +280,7 @@ curl -X POST https://<vært>/v1/balances:query -H "Authorization: Bearer $env:TO
 Hvert område nedenfor har sit kommandosæt i bilag A og sin spec. Tilstanden er den, koden har i dag.
 
 ### 7.1 Stamdata og konfiguration (spec 07)
-Partnere (`business-partners:*`, `partner-tax-registrations:*`), dimensioner, betalingsbetingelser, skatteklasser og -koder, momsregistreringer, varer, varegrupper, enheder, lagre, lagerlokationer, kontobestemmelse, kontoroller og gruppekontoplan. Alle skrivende kommandoer har `create`, `update`, `deactivate`, `reactivate` og bruger `expected_version`. Konfiguration med gyldighed bruger `create-version`.
+Partnere (`business-partners:*`, `partner-tax-registrations:*`), virksomhedens bankkonti (`company-bank-accounts:*`), dimensioner, betalingsbetingelser, skatteklasser og -koder, momsregistreringer, varer, varegrupper, enheder, lagre, lagerlokationer, kontobestemmelse, kontoroller og gruppekontoplan. Alle skrivende kommandoer har `create`, `update`, `deactivate`, `reactivate` og bruger `expected_version`. Konfiguration med gyldighed bruger `create-version`.
 
 ### 7.2 Bogføring (spec 02, 06)
 `journal-documents:post` med dokumenttyperne `JOURNAL`, `AP_INVOICE`, `AP_CREDIT`, `AR_INVOICE`, `AR_CREDIT`, `PAYMENT`. Kalderen sender kun basislinjer. Kernen tilføjer moms-, afrundings- og kursdifferencelinjer, beregner lokal, gruppe- og reportingbeløb, tildeler bilagsnummer og afviser ubalance i alle fire valutaer. Rettelser sker med `:reverse`. `:change-open-fields` ændrer kun de felter, der er åbne efter bogføring.
@@ -295,13 +295,19 @@ Partnere (`business-partners:*`, `partner-tax-registrations:*`), dimensioner, be
 Momskoden bestemmes af regler ud fra transaktionstype, lande, partnerens registrering, skatteklasse og konto. Flow: bogfør → luk periode (mindst SOFT_CLOSED) → `vat-returns:preview` → `:prepare` → `:record-filing` (selve indberetningen sker uden for kernen) → `:settle`. Løbende position: `vat-positions:get`. Understøttet: standardangivelse, EC-liste, OSS/IOSS, delvist fradrag, korrektionsmetoderne ADJUST_NEXT, SUPPLEMENTARY og REPLACEMENT.
 
 ### 7.6 Lager (spec 10, 16)
-`stock-documents:post` (modtagelse, udlevering, regulering), glidende gennemsnit og FIFO, lot og serienumre, overførsler, reservationer, negativ beholdning, landed costs. Læsninger: `stock-balances:query`, `availability:query`, `stock-documents:get/list`.
+`stock-documents:post` (modtagelse, udlevering, regulering), glidende gennemsnit og FIFO, lot og serienumre, overførsler, reservationer, negativ beholdning, landed costs. Omkostningsdimensioner (cost center, profit center, business unit) på lagerjournaler tages fra lageret, ellers varegruppen (F-IMPL-139). Leveringer, modtagelser og returvarer af sporede linjer bærer lot eller serienummer (F-IMPL-136, 140). Prisdifferencer, kreditnotaer og tilbageførsel af leverandørfakturaer virker også for FIFO-, lot- og lagerlokale omkostningsnøgler (F-IMPL-137, 143, migration 0075).
+
+Læsninger: `stock-balances:query`, `availability:query`, `stock-documents:get/list`, `stock-ledgers:query` (varens bevægelser med åbningssaldo og løbende kvantum og værdi), `stock-valuations:query` (lagerværdi pr. vare, varegruppe eller lager med afstemning til lagerkontiene) og `lot-traces:query` (et lots eller serienummers bevægelser).
 
 ### 7.7 Ordre-til-kontant og indkøb (spec 11, 22)
-Salgs- og indkøbsordrer, levering og modtagelse, returvarer, salgs- og leverandørfakturaer (tre-vejs matchning mod modtagelser med GR/IR), kreditnotaer, dropship, fremmed valuta på lagerlinjer for modtagelse og leverandørfaktura. `invoices:record-issue` registrerer udstedelsesbevis (format, reference, SHA-256) for en faktura. Selve fakturaudstedelsen (PDF, e-faktura, Peppol) sker uden for kernen. Åbne ordrer og ufakturerede linjer: `open-orders:query`, `uninvoiced:query`, `gr-ir:query`.
+Salgs- og indkøbsordrer, levering og modtagelse, returvarer, salgs- og leverandørfakturaer (tre-vejs matchning mod modtagelser med GR/IR), kreditnotaer, dropship, fremmed valuta på lagerlinjer for modtagelse og leverandørfaktura. En salgsreturnering kan sætte varen tilbage med status QUARANTINE eller BLOCKED (F-IMPL-154). Reservationer oprettes automatisk også for sporede varer, tilføjede linjer og voksende mængder, og en tilbageført levering giver reservationen tilbage (F-IMPL-155, 156). En leverandørfaktura kan komme efter returnering af en modtagelseslinje (F-IMPL-157).
+
+**Fakturaudstedelse.** `invoices:record-issue` registrerer udstedelsesbevis (format, reference, SHA-256), og `invoice-issue-records:list` læser dem (filtre på fakturatype, faktura, kanal, periode og hash). `einvoice-datasets:get` (`read.orders`) returnerer EN 16931-datasættet for en salgsfaktura med sælgers adresse, kontohaver og betalingsoplysninger, afrunding og forfaldent beløb samt en **fuldstændighedskontrol**, der viser, hvilke obligatoriske felter der mangler. Bankkonti oprettes med `company-bank-accounts:*`, og regelsættet vælges i virksomhedens indstillinger (migration 0076, 0077 og 0080). Selve udstedelsen (PDF, e-faktura, Peppol) sker uden for kernen. Åbne ordrer og ufakturerede linjer: `open-orders:query`, `uninvoiced:query`, `gr-ir:query`.
 
 ### 7.8 Koncern og intercompany (spec 23)
-Konsolideringsindstillinger pr. selskab, gruppekontoplan med mapping, `intercompany-documents:post`, IC-ordrer og IC-fakturaer for servicelinjer, afstemning med `ic-reconciliations:query`. `group_id` og flere selskaber kan angives i `balances:query` og `aging:query`.
+Konsolideringsindstillinger pr. selskab, gruppekontoplan med mapping, afstemning med `ic-reconciliations:query`. `group_id` og flere selskaber kan angives i `balances:query` og `aging:query`.
+
+Intercompany-forløbet er bygget hele vejen: `ic-orders:create` og ændringerne `:change`, `:add-line`, `:change-line-dates`, `:close-line` og `:cancel` (de enkeltselskabs-kommandoer afviser en ordre i et par), `ic-deliveries:post` og `:reverse` (migration 0079), `ic-invoices:create` med servicelinjer, lagerlinjer, fremmed valuta og moms mellem selskaberne (`buyer_tax_code_id` og `buyer_tax_amount`, ens moms på begge sider, ellers `ORDER.IC_INVOICE_TAX_MISMATCH`) og `ic-invoices:reverse`. Lister af ordrer, leverancer, modtagelser og fakturaer kan filtreres på `ic_transaction_id`, og et `:get` kan tage `include=ic_pair` for modpartens selskab og bilag. `intercompany-documents:post` og `:reverse` bogfører rene IC-bilag.
 
 ### 7.9 Migration (spec 13)
 Migrationsbatch: `open` → `stage` → `validate` → `declare-totals` → `reconcile` → `commit` → `seal`, med `approve` (four-eyes) og `rollback`. Understøttet: åbningsbalancer, åbne poster og `legacy_tax_summary`. Historik er ikke bygget (afsnit 10).
@@ -365,8 +371,8 @@ Det, kunden ikke kan regne med i dag:
 | **Anchors** | Tjek af certifikatkæden til en betroet rod, valg af og test mod en rigtig tidsstempelmyndighed, en jobvært i API'et |
 | **API** | Batchkommando, delt rate limit mellem instanser, rotation af cursor-nøglen, gateway |
 | **Moms** | Årsregulering af foreløbig fradragssats, investeringsgoder, kontantmoms, `VAT_PERIOD_COMPLETE`, tilføjelse af OSS-koder (skal oprettes manuelt) |
-| **Lager og ordrer** | `lot-traces:query`, `stock-ledgers:query`, `stock-valuations:query`, dropship i fremmed valuta, to-vejs lagerlinjer i fremmed valuta, IC-leverancer og IC-faktura med lager eller moms |
-| **Fakturering** | E-fakturadatasæt (`einvoice-datasets:get`), `einvoice_rule_set`, bankkontokolonner, egen liste over issue-records |
+| **Lager og ordrer** | Returvarer med disposition SCRAP og alle dispositioner på indkøbs- og dropship-returvarer (`LIMIT.RETURN_DISPOSITION_NOT_BUILT`), lagerværdi i fremmed valuta for andet end modtagelser (`LIMIT.STOCK_FOREIGN_CURRENCY_NOT_BUILT`), leverandørfaktura i fremmed valuta, når modtagelsen ikke er værdisat i samme valuta, og kreditnota af en linje, der venter på sin modtagelse (`LIMIT.INVOICE_FOREIGN_CURRENCY_NOT_BUILT`, `LIMIT.CREDIT_UNRECEIVED_NOT_BUILT`), `receipt_legacy_ref` |
+| **Fakturering** | Selve udstedelsen og afsendelsen. E-fakturadatasættet er bygget, men dækker salgsfakturaer, og dets fuldstændighed afhænger af, at virksomhedens adresse og bankkonti er lagt ind. Betalingsfiler og bankafstemning er ikke bygget |
 | **Udenfor kernen** | Udstedelse og afsendelse af fakturaer, bankfiler, selve momsindberetningen til SKAT, UI, webhooks |
 
 Planen og rækkefølgen står i `PLAN-FREMADRETTET.md`.
@@ -375,7 +381,7 @@ Planen og rækkefølgen står i `PLAN-FREMADRETTET.md`.
 
 ## Bilag A. Kommandokatalog
 
-301 kommandoer i 97 ressourcer, genereret fra `api/openapi.json`, som nu dækker hele kataloget. Alle er `POST /v1/{ressource}{kommando}`. Felter pr. kommando står i OpenAPI-dokumentet.
+317 kommandoer i 101 ressourcer, genereret fra `api/openapi.json`, som dækker hele kataloget. Alle er `POST /v1/{ressource}{kommando}`. Felter pr. kommando står i OpenAPI-dokumentet.
 
 | Ressource | Kommandoer | Tilladelse |
 |---|---|---|
@@ -397,6 +403,7 @@ Planen og rækkefølgen står i `PLAN-FREMADRETTET.md`.
 | `chains` | `:status` (`read.audit`)<br>`:verify` (`chain.verify`) | pr. kommando |
 | `clearings` | `:post` (`clearing.post`)<br>`:reset` (`clearing.reset`) | pr. kommando |
 | `companies` | `:activate` (`company.activate`)<br>`:check-readiness` `:get` `:list` (`read.config`) | pr. kommando |
+| `company-bank-accounts` | `:create` `:deactivate` `:reactivate` `:update` (`write.config`)<br>`:get` `:list` (`read.config`) | pr. kommando |
 | `company-consolidation-settings` | `:create-version` (`write.config`)<br>`:list` (`read.config`) | pr. kommando |
 | `company-order-settings` | `:create-version` | `write.config` |
 | `company-vat-registrations` | `:create` `:deactivate` `:reactivate` `:update` (`write.config`)<br>`:get` `:list` (`read.config`) | pr. kommando |
@@ -405,6 +412,7 @@ Planen og rækkefølgen står i `PLAN-FREMADRETTET.md`.
 | `dimension-values` | `:create` `:deactivate` `:reactivate` `:update` (`write.master`)<br>`:get` `:list` (`read.config`) | pr. kommando |
 | `documents` | `:get-context` | `read.ledger` |
 | `dropship-confirmations` | `:post` `:reverse` | `dropship.confirm` |
+| `einvoice-datasets` | `:get` | `read.orders` |
 | `events` | `:ack` (`events.consume`)<br>`:head` `:list` (`read.events`)<br>`:rewind` (`apps.manage`) | pr. kommando |
 | `exchange-rates` | `:get` `:list` (`read.config`)<br>`:mark-used` (`write.config`) | pr. kommando |
 | `extension-definitions` | `:create` `:deactivate` `:update` (`ext.define`)<br>`:list` (`read.config`) | pr. kommando |
@@ -415,10 +423,12 @@ Planen og rækkefølgen står i `PLAN-FREMADRETTET.md`.
 | `gl-accounts` | `:get` `:list` | `read.config` |
 | `gr-ir` | `:query` (`read.orders`)<br>`:reverse-write-off` `:write-off` (`purchase.invoice`) | pr. kommando |
 | `group-chart-accounts` | `:create` `:deactivate` `:reactivate` `:update` (`write.config`)<br>`:get` `:list` (`read.config`) | pr. kommando |
-| `ic-invoices` | `:create` | `ic.invoice` |
-| `ic-orders` | `:create` | `ic.order` |
+| `ic-deliveries` | `:post` `:reverse` | `ic.deliver` |
+| `ic-invoices` | `:create` `:reverse` | `ic.invoice` |
+| `ic-orders` | `:add-line` `:cancel` `:change` `:change-line-dates` `:close-line` `:create` | `ic.order` |
 | `ic-reconciliations` | `:query` | `read.ledger` |
 | `intercompany-documents` | `:post` `:reverse` | `intercompany.post` |
+| `invoice-issue-records` | `:list` | `read.ledger` |
 | `invoices` | `:record-issue` | `sales.invoice` |
 | `item-companies` | `:create` `:deactivate` `:reactivate` `:update` (`write.config`)<br>`:get` `:list` (`read.config`) | pr. kommando |
 | `item-groups` | `:create` `:deactivate` `:reactivate` `:update` (`write.config`)<br>`:get` `:list` (`read.config`) | pr. kommando |
