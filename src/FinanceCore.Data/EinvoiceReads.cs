@@ -9,7 +9,7 @@ namespace FinanceCore.Data;
 /// einvoice-datasets:get (12, 10, permission read.orders, F-IMPL-142): the data fields of the EN 16931 semantic model for one invoice or credit note built by order management, as JSON with the
 /// business term identifiers as keys. Document level, seller, buyer (the snapshot as on the invoice), delivery (the ship-to snapshot), remittance information (BT-83), VAT breakdown, totals and lines.
 /// A reversal has no data set. The completeness is NOT_CHECKED without a rule set, else COMPLETE or INCOMPLETE with the gaps (migration 0076, F-IMPL-142). BG-17 lists the accounts of `company_bank_account` (migration 0077) that are active, shown on invoices and of the invoice currency or of none.
-/// BT-130 is the unit code of the core, not the UN/ECE code. Amounts are in the document currency, unsigned. The reads of the buyer and the ship-to are logged as read access.
+/// BT-130 is the unit code of the core, which is the UN/ECE Recommendation 20 code (platform.ref_unit). BG-5 is the address of the company (migration 0080), BT-85 the account holder of a bank account and BT-114 the difference between the receivable and net plus tax. Amounts are in the document currency, unsigned. The reads of the buyer and the ship-to are logged as read access.
 /// </summary>
 public sealed class EinvoiceReads(NpgsqlDataSource source)
 {
@@ -25,12 +25,12 @@ public sealed class EinvoiceReads(NpgsqlDataSource source)
         await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct, snapshot: true);
 
         Guid companyId, journalId, customerId; string kind, currency, number, sellerName; DateOnly invoiceDate; DateOnly? dueDate;
-        string? sellerReg, sellerRegScheme, sellerEp, sellerEpScheme, sellerCountry, creditsNumber;
+        string? sellerReg, sellerRegScheme, sellerEp, sellerEpScheme, sellerCountry, creditsNumber, sellerStreet, sellerStreet2, sellerPostCode, sellerCity;
         await using (var cmd = tx.Command(
             "select i.company_id, i.invoice_kind, i.customer_partner_id, i.journal_document_id, i.invoice_date, i.due_date, d.transaction_currency, d.document_number, " +
             "c.legal_name, c.legal_registration_id, c.legal_registration_scheme, c.electronic_address, c.electronic_address_scheme, c.country_code, " +
             "(select cd.document_number from core.sales_invoice ci join core.journal_document cd on cd.tenant_id = ci.tenant_id and cd.company_id = ci.company_id and cd.document_id = ci.journal_document_id " +
-            "  where ci.tenant_id = i.tenant_id and ci.company_id = i.company_id and ci.sales_invoice_id = i.credits_invoice_id) " +
+            "  where ci.tenant_id = i.tenant_id and ci.company_id = i.company_id and ci.sales_invoice_id = i.credits_invoice_id), c.address_line_1, c.address_line_2, c.postal_code, c.city " +
             "from core.sales_invoice i join core.journal_document d on d.tenant_id = i.tenant_id and d.company_id = i.company_id and d.document_id = i.journal_document_id " +
             "join core.company c on c.tenant_id = i.tenant_id and c.company_id = i.company_id where i.tenant_id = @t and i.sales_invoice_id = @i"))
         {
@@ -41,6 +41,7 @@ public sealed class EinvoiceReads(NpgsqlDataSource source)
             dueDate = r.IsDBNull(5) ? null : r.GetFieldValue<DateOnly>(5); currency = r.GetString(6).Trim(); number = r.GetString(7);
             sellerName = r.GetString(8); sellerReg = Text(r, 9); sellerRegScheme = Text(r, 10); sellerEp = Text(r, 11); sellerEpScheme = Text(r, 12);
             sellerCountry = Text(r, 13)?.Trim(); creditsNumber = Text(r, 14);
+            sellerStreet = Text(r, 15); sellerStreet2 = Text(r, 16); sellerPostCode = Text(r, 17); sellerCity = Text(r, 18);
         }
         if (kind == "REVERSAL") return Reject(Error("SCHEMA.INVALID_VALUE", "P1", "sales_invoice_id", ("reason", "a reversal has no e-invoice data set")));
 
@@ -135,11 +136,21 @@ public sealed class EinvoiceReads(NpgsqlDataSource source)
 
         // BG-17: the active accounts that the company shows on its invoices, of the invoice currency or of no currency (ADR-223)
         var accounts = await Rows(
-            "select account_scheme, iban, account_identifier, bic, payment_means_code from core.company_bank_account where tenant_id = @t and company_id = @c and active and use_on_invoices and (currency_code is null or currency_code = @cur) order by account_scheme, coalesce(iban, account_identifier)",
+            "select account_scheme, iban, account_identifier, bic, payment_means_code, account_holder from core.company_bank_account where tenant_id = @t and company_id = @c and active and use_on_invoices and (currency_code is null or currency_code = @cur) order by account_scheme, coalesce(iban, account_identifier)",
             p => p.AddWithValue("cur", currency), r => new Dictionary<string, object?>
             {
-                ["BT-84"] = Text(r, 1) ?? Text(r, 2), ["scheme"] = Text(r, 0), ["BT-86"] = Text(r, 3), ["BT-81"] = Text(r, 4),
+                ["BT-84"] = Text(r, 1) ?? Text(r, 2), ["scheme"] = Text(r, 0), ["BT-85"] = Text(r, 5), ["BT-86"] = Text(r, 3), ["BT-81"] = Text(r, 4),
             });
+
+        // the amount due is the receivable of the journal document (the open item of the customer), so a rounding of the document is the difference to net plus tax (BT-114, 12, 10)
+        decimal rounding = 0m;
+        await using (var cmd = tx.Command(
+            "select sum(abs(j.amount_tc)) from core.journal_line_open_item oi join core.journal_line j on j.tenant_id = oi.tenant_id and j.company_id = oi.company_id and j.document_id = oi.document_id and j.line_no = oi.line_no " +
+            "where oi.tenant_id = @t and oi.company_id = @c and oi.document_id = @d and oi.partner_id = @p"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("d", journalId); cmd.Parameters.AddWithValue("p", customerId);
+            if (await cmd.ExecuteScalarAsync(ct) is decimal due) rounding = due - (net + tax);
+        }
 
         string? paymentReference;
         await using (var cmd = tx.Command("select payment_reference from core.journal_line_open_item where tenant_id = @t and company_id = @c and document_id = @d and payment_reference is not null order by line_no limit 1"))
@@ -160,12 +171,15 @@ public sealed class EinvoiceReads(NpgsqlDataSource source)
             ["BG-4"] = new Dictionary<string, object?>
             {
                 ["BT-27"] = sellerName, ["BT-30"] = sellerReg is null ? null : new Dictionary<string, object?> { ["id"] = sellerReg, ["scheme"] = sellerRegScheme },
-                ["BT-34"] = sellerEp is null ? null : new Dictionary<string, object?> { ["id"] = sellerEp, ["scheme"] = sellerEpScheme }, ["BT-31"] = sellerVat, ["BT-40"] = sellerCountry,
+                ["BT-34"] = sellerEp is null ? null : new Dictionary<string, object?> { ["id"] = sellerEp, ["scheme"] = sellerEpScheme }, ["BT-31"] = sellerVat,
+                // BG-5 the seller postal address; BT-40 is the country of the company
+                ["BG-5"] = new Dictionary<string, object?> { ["BT-35"] = sellerStreet, ["BT-36"] = sellerStreet2, ["BT-37"] = sellerCity, ["BT-38"] = sellerPostCode, ["BT-40"] = sellerCountry },
+                ["BT-40"] = sellerCountry,
             },
             ["BG-7"] = buyer, ["BG-13"] = delivery,
             ["BG-16"] = new Dictionary<string, object?> { ["BT-83"] = paymentReference, ["BG-17"] = accounts },
             ["BG-23"] = vat,
-            ["BG-22"] = new Dictionary<string, object?> { ["BT-106"] = lineNet, ["BT-109"] = net, ["BT-110"] = tax, ["BT-112"] = net + tax, ["BT-115"] = net + tax },
+            ["BG-22"] = new Dictionary<string, object?> { ["BT-106"] = lineNet, ["BT-109"] = net, ["BT-110"] = tax, ["BT-112"] = net + tax, ["BT-114"] = rounding, ["BT-115"] = net + tax + rounding },
             ["BG-25"] = lines,
         };
         // the completeness check: the rule set in force at the document date (07, 5.5), a fixed list of mandatory terms per edition (12, 10, ADR-221)

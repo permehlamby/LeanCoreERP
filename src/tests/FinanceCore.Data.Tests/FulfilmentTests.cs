@@ -603,7 +603,7 @@ public class FulfilmentTests
         var s = await SetupAsync();
         var t = s.T;
         var inv = await InvoiceSetupAsync(s);
-        await t.ExecuteAsync("update core.company set electronic_address = '5790000435975', electronic_address_scheme = '0088', legal_registration_id = '12345678', legal_registration_scheme = '0184' where tenant_id = @t and company_id = @c");
+        await t.ExecuteAsync("update core.company set electronic_address = '5790000435975', electronic_address_scheme = '0088', legal_registration_id = '12345678', legal_registration_scheme = '0184', address_line_1 = 'Vesterbrogade 1', postal_code = '1620', city = 'Copenhagen' where tenant_id = @t and company_id = @c");
         await ReceiveAsync(s, "r1", await PurchaseOrderAsync(s, "po", 100, 10), 100);
         var so = await SalesOrderAsync(s, "so", GoodsLine(s, 30, 25));
         var delivery = (await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d1", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 10, "C62")]))).Value!;
@@ -621,6 +621,9 @@ public class FulfilmentTests
         Assert.Equal("DK12345678", terms.GetProperty("BG-4").GetProperty("BT-31").GetString());
         var totals = terms.GetProperty("BG-22");
         Assert.Equal((250m, 62.5m, 312.5m), (totals.GetProperty("BT-109").GetDecimal(), totals.GetProperty("BT-110").GetDecimal(), totals.GetProperty("BT-112").GetDecimal()));
+        Assert.Equal((0m, 312.5m), (totals.GetProperty("BT-114").GetDecimal(), totals.GetProperty("BT-115").GetDecimal()));
+        var address = terms.GetProperty("BG-4").GetProperty("BG-5");
+        Assert.Equal(("Vesterbrogade 1", "Copenhagen", "1620", "DK"), (address.GetProperty("BT-35").GetString(), address.GetProperty("BT-37").GetString(), address.GetProperty("BT-38").GetString(), address.GetProperty("BT-40").GetString()));
         var vat = Assert.Single(terms.GetProperty("BG-23").EnumerateArray());
         Assert.Equal((250m, 62.5m, 25m), (vat.GetProperty("BT-116").GetDecimal(), vat.GetProperty("BT-117").GetDecimal(), vat.GetProperty("BT-119").GetDecimal()));
         var line = Assert.Single(terms.GetProperty("BG-25").EnumerateArray());
@@ -631,7 +634,7 @@ public class FulfilmentTests
         var bank = new InventoryMasterCommands(t.App);
         async Task<CommandResult<MasterResult>> Account(string key, params (string, object?)[] f) =>
             await bank.CreateAsync("company-bank-accounts", t.TenantId, t.Context(key, "write.config"), new(D([("company_id", t.CompanyId), .. f])));
-        var iban = await Account("b1", ("iban", "DK5000400440116243"), ("currency_code", "DKK"), ("payment_means_code", "30"), ("use_on_invoices", true));
+        var iban = await Account("b1", ("iban", "DK5000400440116243"), ("currency_code", "DKK"), ("payment_means_code", "30"), ("account_holder", "Acme ApS"), ("use_on_invoices", true));
         Assert.True(iban.Status == CommandStatus.Ok, Describe(iban));
         var fik = await Account("b2", ("account_scheme", "DK_FIK"), ("account_identifier", "12345678"), ("use_on_invoices", true));
         Assert.True(fik.Status == CommandStatus.Ok, Describe(fik));
@@ -640,6 +643,7 @@ public class FulfilmentTests
         Assert.Equal(["CONFIG.DUPLICATE_CODE"], Codes(await Account("b5", ("iban", "DK5000400440116243"))));
         var withBank = (await reads.GetAsync(t.TenantId, ctx, new(invoice.SalesInvoiceId))).Value!.Terms.GetProperty("BG-16").GetProperty("BG-17");
         Assert.Equal(["12345678", "DK5000400440116243"], withBank.EnumerateArray().Select(a => a.GetProperty("BT-84").GetString()!).ToArray());
+        Assert.Equal("Acme ApS", withBank.EnumerateArray().Single(a => a.GetProperty("BT-84").GetString() == "DK5000400440116243").GetProperty("BT-85").GetString());
 
         // a rule set from a date turns the check on: the buyer endpoint, the VAT category of the breakdown and of the line are missing in this set-up
         await t.ExecuteAsync("insert into core.company_setting_version (tenant_id, company_id, effective_from, einvoice_rule_set) values (@t, @c, timestamptz '2026-02-01 00:00:00+00', 'EN16931_2017_A1')");

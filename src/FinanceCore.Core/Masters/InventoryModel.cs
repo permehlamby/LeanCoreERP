@@ -74,7 +74,7 @@ public static class InventoryFields
     public static readonly IReadOnlyList<MasterField> CompanyBankAccountCreate =
     [
         new("company_id", MasterKind.Id, 0, false), new("account_scheme", MasterKind.Code, 50, false), new("iban", MasterKind.Text, 34), new("account_identifier", MasterKind.Text, 50),
-        new("bic", MasterKind.Text, 11), new("currency_code", MasterKind.Currency), new("gl_account_id", MasterKind.Id), new("payment_means_code", MasterKind.Text, 10), new("use_on_invoices", MasterKind.Bool, 0, false)
+        new("bic", MasterKind.Text, 11), new("account_holder", MasterKind.Text, 200), new("currency_code", MasterKind.Currency), new("gl_account_id", MasterKind.Id), new("payment_means_code", MasterKind.Text, 10), new("use_on_invoices", MasterKind.Bool, 0, false)
     ];
     public static readonly IReadOnlyList<MasterField> CompanyBankAccountUpdate = [.. CompanyBankAccountCreate.Where(f => f.Name != "company_id")];
 }
