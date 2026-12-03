@@ -10,7 +10,7 @@ namespace FinanceCore.Data;
 /// (CONFIG.INVALID_REFERENCE otherwise). One order currency; the amounts of each side use its own rules. The two orders are created in company order, so the number counters are locked in the
 /// same order by every IC command; the keys of the orders are the key of the command with #1 (sales) and #2 (purchase). A failure of one side rolls back the other.
 /// </summary>
-public sealed class IcOrderCommands(NpgsqlDataSource source)
+public sealed partial class IcOrderCommands(NpgsqlDataSource source)
 {
     private readonly OrderCommands _orders = new(source);
     private const string CommandName = "ic-orders:create";

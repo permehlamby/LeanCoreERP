@@ -30,7 +30,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
     private static CommandResult<PurchaseInvoiceResult> Reject(CommandError e) => CommandResult<PurchaseInvoiceResult>.Rejected([e]);
 
     /// <summary>Thrown inside the callback of the poster when the match fails on a fact that is only known under the locks; the transaction is not committed.</summary>
-    private sealed class MatchRejection(CommandError error) : Exception("match rejected")
+    internal sealed class MatchRejection(CommandError error) : Exception("match rejected")
     {
         public CommandError Error { get; } = error;
     }

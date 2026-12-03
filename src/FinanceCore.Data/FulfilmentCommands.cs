@@ -50,6 +50,11 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
         PostAsync(Receipt, tenantId, ctx, req.CompanyId, req.ReceiptDate, req.WarehouseId, req.DeliveryNoteReference, null, req.SourceDocumentRef,
             (req.Lines ?? []).Select(l => new In(l.LineRef, l.PurchaseOrderId, l.PurchaseOrderLineNo, l.Quantity, l.UnitCode, l.WarehouseId, l.LocationId, l.Tracking)).ToList(), FulfilmentRules.Fingerprint(req), ct);
 
+    /// <summary>One side of an intercompany delivery (11, 6.7, F-IMPL-144) in the open transaction of the pair command: no log row and no commit. A CoverRejection is the caller's to catch.</summary>
+    internal Task<CommandResult<FulfilmentResult>> PostSideAsync(TenantTransaction tx, bool sales, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, Guid? warehouse, string? sourceRef,
+        IEnumerable<(string LineRef, Guid OrderId, int OrderLineNo, decimal Quantity, string UnitCode, Guid? WarehouseId, Guid? LocationId, StockTracking? Tracking)> lines, byte[] fingerprint, CancellationToken ct) =>
+        PostCoreAsync(tx, sales ? Delivery : Receipt, tenantId, ctx, companyId, date, warehouse, null, null, sourceRef, lines.Select(l => new In(l.LineRef, l.OrderId, l.OrderLineNo, l.Quantity, l.UnitCode, l.WarehouseId, l.LocationId, l.Tracking)).ToList(), fingerprint, ct, owned: false);
+
     private async Task<CommandResult<FulfilmentResult>> PostAsync(
         Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, Guid? headerWarehouse, string? reference1, string? reference2, string? sourceRef,
         List<In> lines, byte[] fingerprint, CancellationToken ct)
@@ -180,7 +185,7 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
         public decimal Qty { get; } = qty; public decimal Value { get; } = value; public decimal QtyLeft { get; set; } = qtyLeft; public decimal ValueLeft { get; set; } = valueLeft; public decimal NetTc { get; } = netTc;
     }
 
-    private sealed class CoverRejection(CommandError error) : Exception("cover rejected")
+    internal sealed class CoverRejection(CommandError error) : Exception("cover rejected")
     {
         public CommandError Error { get; } = error;
     }
@@ -190,7 +195,7 @@ public sealed partial class FulfilmentCommands(NpgsqlDataSource source)
 
     private async Task<CommandResult<FulfilmentResult>> PostCoreAsync(
         TenantTransaction tx, Kind kind, Guid tenantId, CommandContext ctx, Guid companyId, DateOnly date, Guid? headerWarehouse, string? reference1, string? reference2, string? sourceRef,
-        List<In> lines, byte[] fingerprint, CancellationToken ct)
+        List<In> lines, byte[] fingerprint, CancellationToken ct, bool owned = true)
     {
         var company = await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, companyId, ct);
         if (company is null) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/company_id", ("company_id", companyId)));
@@ -557,7 +562,8 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
             await cmd.ExecuteNonQueryAsync(ct);
         }
         await ClearingPoster.MoveHeadAsync(tx, tenantId, companyId, FulfilmentHash2.ChainType, "", chainSeq, rowHash, FulfilmentHash2.Version, ct);
-        Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, (string)body!["command_name"]!, fingerprint, kind.Entity, documentId, ct);
+        // a side of an intercompany pair writes no log row and does not commit: the pair command does both (11, 6.7)
+        Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, (string)body!["command_name"]!, fingerprint, kind.Entity, documentId, ct) : Guid.Empty;
         await CommandSupport.WriteOutboxAsync(tx, tenantId, companyId, ctx, kind.Event, kind.Entity, $"{companyId:D}/{documentId:D}", "POSTED", at, isAudit: true,
             JsonSerializer.Serialize(new Dictionary<string, object?> { ["chain_type"] = "FULFILMENT", ["scope"] = "", ["chain_seq"] = chainSeq, ["row_hash"] = Canonical.FormatHex32(rowHash) }),
             JsonSerializer.Serialize(new Dictionary<string, object?> { ["number"] = number, ["partner_id"] = party, ["lines"] = lineRows.Count, ["stock_document_id"] = stockId }), ct);
@@ -568,7 +574,7 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
             JournalDocumentId = journalId,
             Lines = result.Lines.Select(l => l with { LineRef = work[l.LineNo - 1].Input.LineRef }).ToList()
         };
-        await tx.CommitAsync(ct);   // the deferred checks: the chains, the movement and line counts, the journal, the outbox position
+        if (owned) await tx.CommitAsync(ct);   // the deferred checks: the chains, the movement and line counts, the journal, the outbox position
         return CommandResult<FulfilmentResult>.Ok(result, logId);
     }
 

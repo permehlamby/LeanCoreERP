@@ -301,7 +301,7 @@ All commands: synchronous, atomic, idempotent, VALIDATE mode, error areas `ORDER
 | `purchase-credit-notes:post`, `:reverse` | Match and post a supplier credit note. `:reverse` is the owning reversal command of the credit note (7.3, 6.8) | `purchase.invoice` |
 | `gr-ir:write-off`, `gr-ir:reverse-write-off` | Clear a GR/IR residual to the account of role `GR_IR_WRITE_OFF` (7.5, D3). `:reverse-write-off` is the owning reversal command of the write-off document (7.5, 6.8) | `purchase.invoice` |
 | `dropship-confirmations:post`, `:reverse` | Confirm a dropship delivery | `dropship.confirm` |
-| `ic-orders:create`, `ic-orders:change` | Place and change an intercompany order pair (6.7) | `ic.order` |
+| `ic-orders:create`, `ic-orders:change`, `ic-orders:add-line`, `ic-orders:change-line-dates`, `ic-orders:cancel`, `ic-orders:close-line` | Place, change, add a line to, change the line dates of, cancel and short-close an intercompany order pair (6.7) | `ic.order` |
 | `ic-deliveries:post`, `:reverse` | Delivery in the seller and receipt in the buyer, one atomic command (6.7) | `ic.deliver` |
 | `ic-invoices:create`, `:reverse` | AR invoice in the seller and AP invoice in the buyer, one atomic pair (6.7) | `ic.invoice` |
 

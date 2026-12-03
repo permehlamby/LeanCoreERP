@@ -9,9 +9,9 @@ namespace FinanceCore.Data;
 /// and the AP invoice of the buyer (the path of purchase-invoices:post, the service lines matched against the ordered quantity) as one atomic pair over the two orders of an ic-orders:create. Both
 /// journals carry the ic_transaction_id and the marker ic_counterpart_company_id on the BASE lines, the control lines included, never on tax lines; both link rows carry the id. The buyer's
 /// invoice equals the seller's by construction: its lines take quantity and price from the purchase order line, which ic-orders:create made equal to the sales order line. The sides are posted in
-/// company order. Not built: stock lines (they need ic-deliveries:post and the GR/IR clearing of 7.2), tax, foreign currency, the reversal.
+/// company order. Stock lines are invoiced against the delivered quantity (the buyer matches the receipts of ic-deliveries:post, GR/IR cleared at the order price, F-IMPL-146). Not built: tax.
 /// </summary>
-public sealed class IcInvoiceCommands(NpgsqlDataSource source)
+public sealed partial class IcInvoiceCommands(NpgsqlDataSource source)
 {
     private readonly SalesInvoiceCommands _sales = new(source);
     private readonly PurchaseInvoiceCommands _purchase = new(source);
@@ -36,6 +36,8 @@ public sealed class IcInvoiceCommands(NpgsqlDataSource source)
             else if (req.Lines.Take(i).Any(x => x.LineRef == l.LineRef || x.OrderLineNo == l.OrderLineNo)) errors.Add(Error("SCHEMA.DUPLICATE_LINE_REF", "P1", $"lines[{i}]/line_ref", ("line_ref", l.LineRef)));
             if (l.OrderLineNo < 1) Invalid($"lines[{i}]/order_line_no", "1 or more");
             if (l.Quantity <= 0m || Math.Round(l.Quantity, 6) != l.Quantity) Invalid($"lines[{i}]/quantity", "more than 0, at most 6 fraction digits");
+            if ((l.BuyerTaxCodeId is null) != (l.BuyerTaxAmount is null)) Invalid($"lines[{i}]/buyer_tax_code_id", "buyer_tax_code_id and buyer_tax_amount are stated together");
+            else if (l.BuyerTaxAmount is < 0m) Invalid($"lines[{i}]/buyer_tax_amount", "0 or more");
         }
         if (req.SupplierInvoiceNumber?.Length > 100 || req.SourceDocumentRef?.Length > 100) Invalid("supplier_invoice_number", "at most 100 characters");
         if (errors.Count > 0) return CommandResult<IcInvoiceResult>.Rejected(errors);
@@ -55,6 +57,10 @@ public sealed class IcInvoiceCommands(NpgsqlDataSource source)
                         : CommandResult<IcInvoiceResult>.Ok(await LoadAsync(tx, tenantId, req.IcTransactionId, ctx.IdempotencyKey, ct), earlier.CommandLogId, replay: true);
                 }
                 return await CreateCoreAsync(tx, tenantId, ctx, req, fingerprint, ct);
+            }
+            catch (PurchaseInvoiceCommands.MatchRejection ex)
+            {
+                return Reject(ex.Error with { Path = "purchase_invoice" + ex.Error.Path });   // a fact found under the locks; the transaction was not committed
             }
             catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.TableName == "command_log" && attempt == 0)
             {
@@ -109,11 +115,11 @@ public sealed class IcInvoiceCommands(NpgsqlDataSource source)
                 if (!await r.ReadAsync(ct)) return Reject(Error("ORDER.LINE_NOT_OPEN", "P2", $"lines[{i}]/order_line_no", ("order_line_no", l.OrderLineNo)));
                 price = r.GetDecimal(0); priceUnit = r.GetDecimal(1); discount = r.GetDecimal(2);
             }
-            apLines.Add(new PurchaseInvoiceLineInput(l.LineRef, purchaseOrder, l.OrderLineNo, l.Quantity, price, OrderKind.NetAmount(l.Quantity, price, priceUnit, discount, scale), null, 0m));
+            apLines.Add(new PurchaseInvoiceLineInput(l.LineRef, purchaseOrder, l.OrderLineNo, l.Quantity, price, OrderKind.NetAmount(l.Quantity, price, priceUnit, discount, scale), l.BuyerTaxCodeId, l.BuyerTaxAmount ?? 0m));
         }
         string supplierNumber = req.SupplierInvoiceNumber ?? $"IC-{req.IcTransactionId:N}"[..11] + "-" + (ctx.IdempotencyKey.Length > 40 ? ctx.IdempotencyKey[..40] : ctx.IdempotencyKey);
         var salesReq = new CreateSalesInvoiceRequest(salesCompany, req.InvoiceDate, req.Lines.Select(l => new SalesInvoiceLineInput(l.LineRef, salesOrder, l.OrderLineNo, l.Quantity)).ToList(), req.PostingDate, req.DueDate, req.SourceDocumentRef);
-        var purchaseReq = new PostPurchaseInvoiceRequest(purchaseCompany, supplier, supplierNumber, req.InvoiceDate, currency, apLines.Sum(l => l.NetAmount), apLines, req.PostingDate, req.DueDate, req.SourceDocumentRef);
+        var purchaseReq = new PostPurchaseInvoiceRequest(purchaseCompany, supplier, supplierNumber, req.InvoiceDate, currency, apLines.Sum(l => l.NetAmount + l.TaxAmount!.Value), apLines, req.PostingDate, req.DueDate, req.SourceDocumentRef);
 
         SalesInvoiceResult? sales = null; PurchaseInvoiceResult? purchase = null;
         // the sides in company order (the locks of 06, 9 are taken in one order by every IC command)
@@ -132,9 +138,9 @@ public sealed class IcInvoiceCommands(NpgsqlDataSource source)
                 purchase = result.Value!;
             }
         }
-        // tax between the companies is not built: the buyer's invoice would need the tax of the seller's per line
-        if (sales is null || purchase is null || sales.TaxAmount != 0m || purchase.TaxAmount != 0m)
-            return Reject(Error("LIMIT.IC_INVOICE_TAX_NOT_BUILT", "P4", "lines", ("tax_sales", sales?.TaxAmount), ("tax_purchase", purchase?.TaxAmount)));
+        // the tax of the two invoices is the same amount: the seller's output tax (planner) is the buyer's input tax as the caller stated it (F-IMPL-151)
+        if (sales!.TaxAmount != purchase!.TaxAmount)
+            return Reject(Error("ORDER.IC_INVOICE_TAX_MISMATCH", "P4", "lines", ("tax_sales", sales.TaxAmount), ("tax_purchase", purchase.TaxAmount)));
         Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, null, ctx, CommandName, fingerprint, "IC_INVOICE", req.IcTransactionId, ct);
         await tx.CommitAsync(ct);
         return CommandResult<IcInvoiceResult>.Ok(new IcInvoiceResult(req.IcTransactionId, sales, purchase), logId);

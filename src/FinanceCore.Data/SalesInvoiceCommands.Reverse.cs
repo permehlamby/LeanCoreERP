@@ -21,22 +21,25 @@ public sealed partial class SalesInvoiceCommands
         int LineNo, Guid OrderId, int OrderLineNo, Guid? DeliveryId, int? DeliveryLineNo, decimal Quantity, string UnitCode, decimal BaseQuantity, decimal UnitPrice, decimal DiscountPct, decimal Net,
         decimal? OrderUnitPrice, decimal? OrderDiscountPct, Guid? TaxCodeId, Guid? TaxCodeVersionId, DateOnly? TaxDate, int JournalLineNo);
 
-    public async Task<CommandResult<ReversedSalesInvoice>> ReverseAsync(Guid tenantId, CommandContext ctx, ReverseSalesInvoiceRequest req, CancellationToken ct = default)
+    public Task<CommandResult<ReversedSalesInvoice>> ReverseAsync(Guid tenantId, CommandContext ctx, ReverseSalesInvoiceRequest req, CancellationToken ct = default) => ReverseInternalAsync(tenantId, ctx, req, null, null, ct);
+
+    /// <summary>With shared set (ic-invoices:reverse, 11, 6.7) the reversal runs in the transaction of the caller: it has checked permission and shape, there is no log row and no commit, and the fingerprint is the pair's.</summary>
+    internal async Task<CommandResult<ReversedSalesInvoice>> ReverseInternalAsync(Guid tenantId, CommandContext ctx, ReverseSalesInvoiceRequest req, TenantTransaction? shared, byte[]? sharedFingerprint, CancellationToken ct)
     {
         static CommandResult<ReversedSalesInvoice> Fail(CommandError e) => CommandResult<ReversedSalesInvoice>.Rejected([e]);
-        if (!ctx.Permissions.Contains(InvoiceRules.SalesPermission)) return Fail(Error("AUTH.PERMISSION_MISSING", "P0", "", ("permission", InvoiceRules.SalesPermission)));
-        var errors = MasterSupport.ValidateContext(ctx);
+        if (shared is null && !ctx.Permissions.Contains(InvoiceRules.SalesPermission)) return Fail(Error("AUTH.PERMISSION_MISSING", "P0", "", ("permission", InvoiceRules.SalesPermission)));
+        var errors = shared is null ? MasterSupport.ValidateContext(ctx) : [];
         if (req.CompanyId == Guid.Empty) errors.Add(Error("SCHEMA.INVALID_VALUE", "P1", "/company_id", ("reason", "required")));
         if (req.SalesInvoiceId == Guid.Empty) errors.Add(Error("SCHEMA.INVALID_VALUE", "P1", "/sales_invoice_id", ("reason", "required")));
         if (errors.Count > 0) return CommandResult<ReversedSalesInvoice>.Rejected(errors);
         if (string.IsNullOrWhiteSpace(req.ReasonCode)) return Fail(Error("REVERSAL.REASON_REQUIRED", "P1", "/reason_code"));
         if (!ReversalRules.ExternalReasons.Contains(req.ReasonCode)) return Fail(Error("REVERSAL.REASON_NOT_ALLOWED", "P1", "/reason_code", ("allowed_values", ReversalRules.ExternalReasons)));
-        byte[] fingerprint = StockReversalRules.Fingerprint(ReverseCommandName, req.CompanyId, req.SalesInvoiceId, req.ReasonCode, req.PostingDate);
+        byte[] fingerprint = sharedFingerprint ?? StockReversalRules.Fingerprint(ReverseCommandName, req.CompanyId, req.SalesInvoiceId, req.ReasonCode, req.PostingDate);
 
         // the invoice and its journal document: read first, the role of the reversal depends on the document
         Guid journalId; string kind;
-        await using (TenantTransaction probe = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct))
-        await using (var cmd = probe.Command("select journal_document_id, invoice_kind from core.sales_invoice where tenant_id = @t and company_id = @c and sales_invoice_id = @i"))
+        await using (TenantTransaction? own = shared is null ? await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct) : null)
+        await using (var cmd = (shared ?? own!).Command("select journal_document_id, invoice_kind from core.sales_invoice where tenant_id = @t and company_id = @c and sales_invoice_id = @i"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("i", req.SalesInvoiceId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -144,12 +147,14 @@ public sealed partial class SalesInvoiceCommands
             () => digest);
 
         var reverser = new DocumentReverser(source);
-        var result = await reverser.ReverseOwnedAsync(tenantId, ctx, new ReverseDocumentRequest(journalId, req.PostingDate, req.ReasonCode, null), fingerprint, reversal, ct);
+        var result = shared is null
+            ? await reverser.ReverseOwnedAsync(tenantId, ctx, new ReverseDocumentRequest(journalId, req.PostingDate, req.ReasonCode, null), fingerprint, reversal, ct)
+            : await reverser.ReverseCoreAsync(shared, tenantId, ctx, new ReverseDocumentRequest(journalId, req.PostingDate, req.ReasonCode, null), fingerprint, ct, reversal, owned: false);
         if (result.Status != CommandStatus.Ok) return CommandResult<ReversedSalesInvoice>.Rejected(result.Errors.ToList());
         PostedDocument doc = result.Value!;
         Guid reversalId;
-        await using (TenantTransaction read = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct))
-        await using (var cmd = read.Command("select sales_invoice_id from core.sales_invoice where tenant_id = @t and company_id = @c and journal_document_id = @j"))
+        await using (TenantTransaction? own2 = shared is null ? await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct) : null)
+        await using (var cmd = (shared ?? own2!).Command("select sales_invoice_id from core.sales_invoice where tenant_id = @t and company_id = @c and journal_document_id = @j"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("j", doc.DocumentId);
             reversalId = (Guid)(await cmd.ExecuteScalarAsync(ct))!;

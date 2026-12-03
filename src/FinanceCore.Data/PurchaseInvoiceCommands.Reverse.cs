@@ -26,9 +26,9 @@ public sealed partial class PurchaseInvoiceCommands
         decimal? Tolerance, decimal Diff, decimal OnHand, decimal Consumed, Guid? TaxCodeId, Guid? TaxCodeVersionId, DateOnly? TaxDate, int JournalLineNo, int? CreditsLineNo, Guid? StockDocId, int? StockLine, string LineKind, string? Description, string? Treatment, Guid? ReturnId, int? ReturnLine, Guid? CreditsInvoiceId = null, Guid? DropshipConfirmationId = null, decimal DropshipPart = 0m);
 
     /// <summary>What differs between the reversal of an invoice and that of a credit note: the kind of the original, the command, the type of the mirror journal document.</summary>
-    private sealed record ReverseKind(string Expected, string Command, string MirrorType, bool Credit);
+    internal sealed record ReverseKind(string Expected, string Command, string MirrorType, bool Credit);
 
-    private static readonly ReverseKind InvoiceReversal = new("INVOICE", ReverseCommandName, "AP_INVOICE", false);
+    internal static readonly ReverseKind InvoiceReversal = new("INVOICE", ReverseCommandName, "AP_INVOICE", false);
     private static readonly ReverseKind CreditReversal = new("CREDIT_NOTE", "purchase-credit-notes:reverse", "AP_CREDIT", true);
 
     public Task<CommandResult<ReversedPurchaseInvoice>> ReverseAsync(Guid tenantId, CommandContext ctx, ReversePurchaseInvoiceRequest req, CancellationToken ct = default) =>
@@ -43,22 +43,23 @@ public sealed partial class PurchaseInvoiceCommands
     }
 
 
-    private async Task<CommandResult<ReversedPurchaseInvoice>> ReverseInternalAsync(Guid tenantId, CommandContext ctx, ReversePurchaseInvoiceRequest req, ReverseKind k, CancellationToken ct)
+    /// <summary>With shared set (ic-invoices:reverse, 11, 6.7) the reversal runs in the transaction of the caller: it has checked permission and shape, there is no log row and no commit, and the fingerprint is the pair's.</summary>
+    internal async Task<CommandResult<ReversedPurchaseInvoice>> ReverseInternalAsync(Guid tenantId, CommandContext ctx, ReversePurchaseInvoiceRequest req, ReverseKind k, CancellationToken ct, TenantTransaction? shared = null, byte[]? sharedFingerprint = null)
     {
         static CommandResult<ReversedPurchaseInvoice> Fail(CommandError e) => CommandResult<ReversedPurchaseInvoice>.Rejected([e]);
-        if (!ctx.Permissions.Contains(PurchaseInvoiceRules.Permission)) return Fail(Error("AUTH.PERMISSION_MISSING", "P0", "", ("permission", PurchaseInvoiceRules.Permission)));
-        var errors = MasterSupport.ValidateContext(ctx);
+        if (shared is null && !ctx.Permissions.Contains(PurchaseInvoiceRules.Permission)) return Fail(Error("AUTH.PERMISSION_MISSING", "P0", "", ("permission", PurchaseInvoiceRules.Permission)));
+        var errors = shared is null ? MasterSupport.ValidateContext(ctx) : [];
         if (req.CompanyId == Guid.Empty) errors.Add(Error("SCHEMA.INVALID_VALUE", "P1", "/company_id", ("reason", "required")));
         if (req.PurchaseInvoiceId == Guid.Empty) errors.Add(Error("SCHEMA.INVALID_VALUE", "P1", "/purchase_invoice_id", ("reason", "required")));
         if (errors.Count > 0) return CommandResult<ReversedPurchaseInvoice>.Rejected(errors);
         if (string.IsNullOrWhiteSpace(req.ReasonCode)) return Fail(Error("REVERSAL.REASON_REQUIRED", "P1", "/reason_code"));
         if (!ReversalRules.ExternalReasons.Contains(req.ReasonCode)) return Fail(Error("REVERSAL.REASON_NOT_ALLOWED", "P1", "/reason_code", ("allowed_values", ReversalRules.ExternalReasons)));
-        byte[] fingerprint = StockReversalRules.Fingerprint(k.Command, req.CompanyId, req.PurchaseInvoiceId, req.ReasonCode, req.PostingDate);
+        byte[] fingerprint = sharedFingerprint ?? StockReversalRules.Fingerprint(k.Command, req.CompanyId, req.PurchaseInvoiceId, req.ReasonCode, req.PostingDate);
 
         // the invoice and its journal document: read first, the role of the reversal depends on the document
         Guid journalId; string kind; Guid? originalStockId; Guid supplier; string currency; decimal grossAmount;
-        await using (TenantTransaction probe = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct))
-        await using (var cmd = probe.Command("select journal_document_id, invoice_kind, stock_document_id, supplier_partner_id, currency, gross_amount from core.purchase_invoice where tenant_id = @t and company_id = @c and purchase_invoice_id = @i"))
+        await using (TenantTransaction? own = shared is null ? await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct) : null)
+        await using (var cmd = (shared ?? own!).Command("select journal_document_id, invoice_kind, stock_document_id, supplier_partner_id, currency, gross_amount from core.purchase_invoice where tenant_id = @t and company_id = @c and purchase_invoice_id = @i"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("i", req.PurchaseInvoiceId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -67,8 +68,8 @@ public sealed partial class PurchaseInvoiceCommands
         }
         if (kind != k.Expected) return Fail(Error("REVERSAL.TYPE_NOT_REVERSIBLE", "P2", "/purchase_invoice_id", ("invoice_kind", kind)));
         // a charge line of the invoice that has a landed cost allocation which is not reversed: the allocation is reversed first (10, 6.8)
-        await using (TenantTransaction probe = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct))
-        await using (var cmd = probe.Command("select exists (select 1 from core.landed_cost_allocation where tenant_id = @t and company_id = @c and cost_source_document_id = @j and status = 'POSTED')"))
+        await using (TenantTransaction? own1 = shared is null ? await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct) : null)
+        await using (var cmd = (shared ?? own1!).Command("select exists (select 1 from core.landed_cost_allocation where tenant_id = @t and company_id = @c and cost_source_document_id = @j and status = 'POSTED')"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("j", journalId);
             if ((bool)(await cmd.ExecuteScalarAsync(ct))!) return Fail(Error("INVENTORY.ALLOCATION_EXISTS", "P6", "/purchase_invoice_id", ("reason", "reverse the landed cost allocation first")));
@@ -240,7 +241,9 @@ public sealed partial class PurchaseInvoiceCommands
         CommandResult<PostedDocument> result;
         try
         {
-            result = await reverser.ReverseOwnedAsync(tenantId, ctx, new ReverseDocumentRequest(journalId, req.PostingDate, req.ReasonCode, null), fingerprint, reversal, ct);
+            result = shared is null
+                ? await reverser.ReverseOwnedAsync(tenantId, ctx, new ReverseDocumentRequest(journalId, req.PostingDate, req.ReasonCode, null), fingerprint, reversal, ct)
+                : await reverser.ReverseCoreAsync(shared, tenantId, ctx, new ReverseDocumentRequest(journalId, req.PostingDate, req.ReasonCode, null), fingerprint, ct, reversal, owned: false);
         }
         catch (MatchRejection ex)
         {
@@ -249,8 +252,8 @@ public sealed partial class PurchaseInvoiceCommands
         if (result.Status != CommandStatus.Ok) return CommandResult<ReversedPurchaseInvoice>.Rejected(result.Errors.ToList());
         PostedDocument doc = result.Value!;
         Guid reversalId; Guid? stockReversalId;
-        await using (TenantTransaction read = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct))
-        await using (var cmd = read.Command("select purchase_invoice_id, stock_document_id from core.purchase_invoice where tenant_id = @t and company_id = @c and journal_document_id = @j"))
+        await using (TenantTransaction? own2 = shared is null ? await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Read, ct: ct) : null)
+        await using (var cmd = (shared ?? own2!).Command("select purchase_invoice_id, stock_document_id from core.purchase_invoice where tenant_id = @t and company_id = @c and journal_document_id = @j"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", req.CompanyId); cmd.Parameters.AddWithValue("j", doc.DocumentId);
             await using var r = await cmd.ExecuteReaderAsync(ct);

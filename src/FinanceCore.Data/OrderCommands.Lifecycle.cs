@@ -183,10 +183,17 @@ public sealed partial class OrderCommands
     // the prelude of every change: the order row locked, the version, the status
     // ---------------------------------------------------------------------------------------------------------
     private static async Task<(Header? Header, CommandError? Error)> OpenForChangeAsync(
-        TenantTransaction tx, OrderKind kind, Guid tenantId, Guid id, long expectedVersion, CancellationToken ct)
+        TenantTransaction tx, OrderKind kind, Guid tenantId, Guid id, long expectedVersion, CancellationToken ct, bool pair = false)
     {
         Header? h = await ReadHeaderAsync(tx, kind, tenantId, id, true, ct);
         if (h is null) return (null, Error("CONFIG.INVALID_REFERENCE", "P2", "/id", ("id", id)));
+        // 6.7: an order of an intercompany pair is changed only with its counterpart, by ic-orders:change
+        if (!pair)
+        {
+            await using var icCmd = tx.Command($"select ic_transaction_id is not null from core.{kind.HeaderTable} where tenant_id = @t and {kind.IdColumn} = @o");
+            icCmd.Parameters.AddWithValue("t", tenantId); icCmd.Parameters.AddWithValue("o", id);
+            if ((bool)(await icCmd.ExecuteScalarAsync(ct))!) return (null, Error("ORDER.IC_PAIR_CHANGE_REQUIRED", "P2", "/id", ("owning_command", "ic-orders:change")));
+        }
         if (h.RowVersion != expectedVersion)
             return (null, Error("CONFIG.ROW_VERSION_MISMATCH", "P2", "/expected_version", ("current_version", h.RowVersion), ("expected_version", expectedVersion)));
         if (h.Status != "OPEN") return (null, Error("ORDER.ORDER_NOT_OPEN", "P2", "/id", ("status", h.Status)));
@@ -231,6 +238,21 @@ public sealed partial class OrderCommands
     public async Task<CommandResult<OrderResult>> ChangeAsync(OrderKind kind, Guid tenantId, CommandContext ctx, ChangeOrderRequest req, CancellationToken ct = default)
     {
         if (Denied(ctx, kind.OrderPermission) is { } denied) return Reject(denied);
+        var (errors, headerPatches, linePatches) = ValidateChange(kind, ctx, req);
+        if (errors.Count > 0) return CommandResult<OrderResult>.Rejected(errors);
+        byte[] fingerprint = OrderRules.Fingerprint(kind.Resource + ":change", req);
+
+        return await RunAsync(async () =>
+        {
+            await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Order, ct: ct);
+            if (await ReplayAsync(tx, kind, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
+            return await ChangeCoreAsync(tx, kind, tenantId, ctx, req, headerPatches, linePatches, fingerprint, ct, owned: true);
+        });
+    }
+
+    /// <summary>The shape of a change: the patches of the header and of the lines against the registries of the kind (also the sides of ic-orders:change).</summary>
+    internal static (List<CommandError> Errors, List<Patch> Header, List<(LineChange Change, List<Patch> Patches)> Lines) ValidateChange(OrderKind kind, CommandContext ctx, ChangeOrderRequest req)
+    {
         var errors = ShapeOfChange(ctx, req.Id, req.ExpectedVersion);
         var headerPatches = Validate(req.Fields, kind.HeaderChange, "/fields", errors);
         var linePatches = new List<(LineChange Change, List<Patch> Patches)>();
@@ -239,122 +261,121 @@ public sealed partial class OrderCommands
         if (headerPatches.Count == 0 && linePatches.Count == 0 && errors.Count == 0) errors.Add(Error("SCHEMA.REQUIRED_FIELD_MISSING", "P1", "/fields"));
         foreach (Patch p in headerPatches.Concat(linePatches.SelectMany(l => l.Patches)))
             if (p.Value is DateOnly d && !OrderKind.DateInRange(d)) errors.Add(Error("ORDER.DATE_INVALID", "P1", "/fields/" + p.Field.Name));
-        if (errors.Count > 0) return CommandResult<OrderResult>.Rejected(errors);
-        byte[] fingerprint = OrderRules.Fingerprint(kind.Resource + ":change", req);
+        return (errors, headerPatches, linePatches);
+    }
 
-        return await RunAsync(async () =>
+    /// <summary>The change in a transaction: with owned false (ic-orders:change) the transaction is the caller's, no log row and no commit.</summary>
+    internal async Task<CommandResult<OrderResult>> ChangeCoreAsync(
+        TenantTransaction tx, OrderKind kind, Guid tenantId, CommandContext ctx, ChangeOrderRequest req, List<Patch> headerPatches, List<(LineChange Change, List<Patch> Patches)> linePatches, byte[] fingerprint, CancellationToken ct, bool owned)
+    {
+        var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, req.Id, req.ExpectedVersion, ct, pair: !owned);
+        if (h is null) return Reject(error!);
+        var problems = new List<CommandError>();
+        JsonElement current = await HeaderJsonAsync(tx, kind, tenantId, req.Id, ct);
+
+        var headerChanges = headerPatches.Where(p => Normalised(p.Field.Kind, p.Text) != CurrentText(p.Field, current)).ToList();
+        if (headerChanges.FirstOrDefault(p => p.Field.Name == "payment_terms_id") is { Value: Guid terms } && !await ExistsAsync(tx, "select 1 from core.payment_terms where tenant_id = @t and payment_terms_id = @x and active", tenantId, ("x", terms)))
+            problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", "/fields/payment_terms_id", ("payment_terms_id", terms)));
+        if (headerChanges.FirstOrDefault(p => p.Field.Name == "ship_from_country") is { Value: string country } && !await ExistsAsync(tx, "select 1 from platform.ref_country where country_code = @x", tenantId, ("x", country)))
+            problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", "/fields/ship_from_country", ("country_code", country)));
+
+        var existing = await ReadLinesAsync(tx, kind, tenantId, h.CompanyId, req.Id, ct);
+        var lineWork = new List<(int LineNo, List<(string Name, NpgsqlDbType Type, object? Value)> Sets, List<(MasterField Field, string? Old, string? New)> Logs)>();
+        for (int i = 0; i < linePatches.Count; i++)
         {
-            await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Order, ct: ct);
-            if (await ReplayAsync(tx, kind, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
-            var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, req.Id, req.ExpectedVersion, ct);
-            if (h is null) return Reject(error!);
-            var problems = new List<CommandError>();
-            JsonElement current = await HeaderJsonAsync(tx, kind, tenantId, req.Id, ct);
+            var (change, patches) = linePatches[i];
+            if (!existing.TryGetValue(change.LineNo, out JsonElement line)) { problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/line_no", ("line_no", change.LineNo))); continue; }
+            if (Str(line, "line_status") != "OPEN") { problems.Add(Error("ORDER.LINE_NOT_OPEN", "P2", $"/lines/{i}/line_no", ("line_no", change.LineNo), ("status", Str(line, "line_status")))); continue; }
+            var changed = patches.Where(p => Normalised(p.Field.Kind, p.Text) != CurrentText(p.Field, line)).ToList();
+            var sets = changed.Select(p => (p.Field.Name, DbType(p.Field.Kind), p.Value)).ToList();
+            var logs = changed.Select(p => (p.Field, CurrentText(p.Field, line), Normalised(p.Field.Kind, p.Text))).ToList();
 
-            var headerChanges = headerPatches.Where(p => Normalised(p.Field.Kind, p.Text) != CurrentText(p.Field, current)).ToList();
-            if (headerChanges.FirstOrDefault(p => p.Field.Name == "payment_terms_id") is { Value: Guid terms } && !await ExistsAsync(tx, "select 1 from core.payment_terms where tenant_id = @t and payment_terms_id = @x and active", tenantId, ("x", terms)))
-                problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", "/fields/payment_terms_id", ("payment_terms_id", terms)));
-            if (headerChanges.FirstOrDefault(p => p.Field.Name == "ship_from_country") is { Value: string country } && !await ExistsAsync(tx, "select 1 from platform.ref_country where country_code = @x", tenantId, ("x", country)))
-                problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", "/fields/ship_from_country", ("country_code", country)));
-
-            var existing = await ReadLinesAsync(tx, kind, tenantId, h.CompanyId, req.Id, ct);
-            var lineWork = new List<(int LineNo, List<(string Name, NpgsqlDbType Type, object? Value)> Sets, List<(MasterField Field, string? Old, string? New)> Logs)>();
-            for (int i = 0; i < linePatches.Count; i++)
+            Patch? Of(string n) => changed.FirstOrDefault(p => p.Field.Name == n);
+            decimal quantity = Of("quantity")?.Value as decimal? ?? Num(line, "quantity"), price = Of("unit_price")?.Value as decimal? ?? Num(line, "unit_price");
+            decimal discount = Of("discount_pct")?.Value as decimal? ?? Num(line, "discount_pct");
+            // 4.4: the unit price and the discount change only while no invoice line exists for the line
+            if ((Of("unit_price") is not null || Of("discount_pct") is not null) && kind.Kind == "SALES" && await HasInvoiceLineAsync(tx, tenantId, h.CompanyId, req.Id, change.LineNo, ct))
+                problems.Add(Error("ORDER.PRICE_LOCKED_INVOICED", "P4", $"/lines/{i}/fields/{(Of("unit_price") is not null ? "unit_price" : "discount_pct")}", ("line_no", change.LineNo)));
+            // 4.4: the tax geography changes only until the first invoice of the line
+            if ((Of("origin_country") is not null || Of("destination_country") is not null || Of("tax_class_id") is not null) && kind.Kind == "SALES" && await HasInvoiceLineAsync(tx, tenantId, h.CompanyId, req.Id, change.LineNo, ct))
+                problems.Add(Error("ORDER.LINE_HAS_PROGRESS", "P4", $"/lines/{i}/fields/tax_geography", ("line_no", change.LineNo), ("reason", "the line is invoiced")));
+            if (Of("quantity") is not null)
             {
-                var (change, patches) = linePatches[i];
-                if (!existing.TryGetValue(change.LineNo, out JsonElement line)) { problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/line_no", ("line_no", change.LineNo))); continue; }
-                if (Str(line, "line_status") != "OPEN") { problems.Add(Error("ORDER.LINE_NOT_OPEN", "P2", $"/lines/{i}/line_no", ("line_no", change.LineNo), ("status", Str(line, "line_status")))); continue; }
-                var changed = patches.Where(p => Normalised(p.Field.Kind, p.Text) != CurrentText(p.Field, line)).ToList();
-                var sets = changed.Select(p => (p.Field.Name, DbType(p.Field.Kind), p.Value)).ToList();
-                var logs = changed.Select(p => (p.Field, CurrentText(p.Field, line), Normalised(p.Field.Kind, p.Text))).ToList();
-
-                Patch? Of(string n) => changed.FirstOrDefault(p => p.Field.Name == n);
-                decimal quantity = Of("quantity")?.Value as decimal? ?? Num(line, "quantity"), price = Of("unit_price")?.Value as decimal? ?? Num(line, "unit_price");
-                decimal discount = Of("discount_pct")?.Value as decimal? ?? Num(line, "discount_pct");
-                // 4.4: the unit price and the discount change only while no invoice line exists for the line
-                if ((Of("unit_price") is not null || Of("discount_pct") is not null) && kind.Kind == "SALES" && await HasInvoiceLineAsync(tx, tenantId, h.CompanyId, req.Id, change.LineNo, ct))
-                    problems.Add(Error("ORDER.PRICE_LOCKED_INVOICED", "P4", $"/lines/{i}/fields/{(Of("unit_price") is not null ? "unit_price" : "discount_pct")}", ("line_no", change.LineNo)));
-                // 4.4: the tax geography changes only until the first invoice of the line
-                if ((Of("origin_country") is not null || Of("destination_country") is not null || Of("tax_class_id") is not null) && kind.Kind == "SALES" && await HasInvoiceLineAsync(tx, tenantId, h.CompanyId, req.Id, change.LineNo, ct))
-                    problems.Add(Error("ORDER.LINE_HAS_PROGRESS", "P4", $"/lines/{i}/fields/tax_geography", ("line_no", change.LineNo), ("reason", "the line is invoiced")));
-                if (Of("quantity") is not null)
+                if (Math.Round(quantity, 6) != quantity) problems.Add(Error("SCHEMA.INVALID_VALUE", "P1", $"/lines/{i}/fields/quantity", ("reason", "at most 6 fraction digits")));
+                ItemInfo? item = await ReadItemAsync(tx, tenantId, h.CompanyId, Guid.Parse(Str(line, "item_id")!), ct);
+                decimal? factor = item is null ? null : await FactorAsync(tx, tenantId, item.ItemId, Str(line, "unit_code")!, item.BaseUnit, ct);
+                if (item is null || factor is null) problems.Add(Error("INVENTORY.UNIT_CONVERSION_MISSING", "P2", $"/lines/{i}/fields/quantity", ("unit_code", Str(line, "unit_code"))));
+                else if (Math.Round(quantity * factor.Value, item.Scale) != quantity * factor.Value)
+                    problems.Add(Error("INVENTORY.QUANTITY_SCALE_EXCEEDED", "P1", $"/lines/{i}/fields/quantity", ("base_quantity", quantity * factor.Value), ("quantity_scale", item.Scale)));
+                else if (quantity * factor.Value < Math.Max(await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct), await InvoicedBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct)))
+                    problems.Add(Error("ORDER.QUANTITY_BELOW_PROGRESS", "P4", $"/lines/{i}/fields/quantity", ("base_quantity", quantity * factor.Value),
+                        ("fulfilled", await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct)), ("invoiced", await InvoicedBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct))));
+                else
                 {
-                    if (Math.Round(quantity, 6) != quantity) problems.Add(Error("SCHEMA.INVALID_VALUE", "P1", $"/lines/{i}/fields/quantity", ("reason", "at most 6 fraction digits")));
-                    ItemInfo? item = await ReadItemAsync(tx, tenantId, h.CompanyId, Guid.Parse(Str(line, "item_id")!), ct);
-                    decimal? factor = item is null ? null : await FactorAsync(tx, tenantId, item.ItemId, Str(line, "unit_code")!, item.BaseUnit, ct);
-                    if (item is null || factor is null) problems.Add(Error("INVENTORY.UNIT_CONVERSION_MISSING", "P2", $"/lines/{i}/fields/quantity", ("unit_code", Str(line, "unit_code"))));
-                    else if (Math.Round(quantity * factor.Value, item.Scale) != quantity * factor.Value)
-                        problems.Add(Error("INVENTORY.QUANTITY_SCALE_EXCEEDED", "P1", $"/lines/{i}/fields/quantity", ("base_quantity", quantity * factor.Value), ("quantity_scale", item.Scale)));
-                    else if (quantity * factor.Value < Math.Max(await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct), await InvoicedBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct)))
-                        problems.Add(Error("ORDER.QUANTITY_BELOW_PROGRESS", "P4", $"/lines/{i}/fields/quantity", ("base_quantity", quantity * factor.Value),
-                            ("fulfilled", await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct)), ("invoiced", await InvoicedBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct))));
-                    else
-                    {
-                        sets.Add(("base_quantity", NpgsqlDbType.Numeric, quantity * factor.Value));
-                        logs.Add((new MasterField("base_quantity", MasterKind.Factor), Normalised(MasterKind.Factor, Num(line, "base_quantity").ToString(CultureInfo.InvariantCulture)), Normalised(MasterKind.Factor, (quantity * factor.Value).ToString(CultureInfo.InvariantCulture))));
-                    }
-                }
-                if (Of("quantity") is not null || Of("unit_price") is not null || Of("discount_pct") is not null)
-                {
-                    decimal net = OrderKind.NetAmount(quantity, price, Num(line, "price_unit_quantity"), discount, (await BuildContextAsync(tx, tenantId, (await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, h.CompanyId, ct))!, h.CompanyId, h.OrderDate, h.Currency, null, null, ct)).CurrencyScale);
-                    if (net != Num(line, "net_amount"))
-                    {
-                        sets.Add(("net_amount", NpgsqlDbType.Numeric, net));
-                        logs.Add((new MasterField("net_amount", MasterKind.Amount), Normalised(MasterKind.Amount, Num(line, "net_amount").ToString(CultureInfo.InvariantCulture)), Normalised(MasterKind.Amount, net.ToString(CultureInfo.InvariantCulture))));
-                    }
-                }
-                if (Of("warehouse_id") is not null && await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct) != 0m)
-                    problems.Add(Error("ORDER.LINE_HAS_PROGRESS", "P4", $"/lines/{i}/fields/warehouse_id", ("line_no", change.LineNo)));
-                else if (Of("warehouse_id") is { } wh)
-                {
-                    if (wh.Value is null && (Str(line, "fulfilment_type") == "STOCK" || (kind.Kind == "PURCHASE")))
-                        problems.Add(Error("SCHEMA.REQUIRED_FIELD_MISSING", "P2", $"/lines/{i}/fields/warehouse_id", ("reason", "a stocked line has a warehouse")));
-                    else if (wh.Value is Guid w && await WarehouseCountryAsync(tx, tenantId, h.CompanyId, w, ct) is null)
-                        problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/fields/warehouse_id", ("warehouse_id", w)));
-                }
-                foreach (string c in new[] { "origin_country", "destination_country" })
-                    if (Of(c)?.Value is string code && !await ExistsAsync(tx, "select 1 from platform.ref_country where country_code = @x", tenantId, ("x", code)))
-                        problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/fields/{c}", (c, code)));
-                if (sets.Count > 0) lineWork.Add((change.LineNo, sets, logs));
-            }
-            if (problems.Count > 0) return CommandResult<OrderResult>.Rejected(problems);
-            if (headerChanges.Count == 0 && lineWork.Count == 0) return Reject(Error("SCHEMA.NO_EFFECTIVE_CHANGE", "P6", "/fields"));
-
-            DateTime at = Now();
-            Guid changeSet = Guid.NewGuid();
-            var changedNames = new List<string>();
-            if (headerChanges.Count > 0)
-            {
-                await UpdateAsync(tx, kind.HeaderTable, $"tenant_id = @t and {kind.IdColumn} = @o", headerChanges.Select(p => (p.Field.Name, DbType(p.Field.Kind), p.Value)).ToList(), [("t", tenantId), ("o", req.Id)], ct);
-                foreach (Patch p in headerChanges)
-                {
-                    await LogChangeAsync(tx, kind, tenantId, h.CompanyId, req.Id, changeSet, null, p.Field, CurrentText(p.Field, current), Normalised(p.Field.Kind, p.Text), null, ctx, at, ct);
-                    changedNames.Add(p.Field.Name);
+                    sets.Add(("base_quantity", NpgsqlDbType.Numeric, quantity * factor.Value));
+                    logs.Add((new MasterField("base_quantity", MasterKind.Factor), Normalised(MasterKind.Factor, Num(line, "base_quantity").ToString(CultureInfo.InvariantCulture)), Normalised(MasterKind.Factor, (quantity * factor.Value).ToString(CultureInfo.InvariantCulture))));
                 }
             }
-            foreach (var (lineNo, sets, logs) in lineWork)
+            if (Of("quantity") is not null || Of("unit_price") is not null || Of("discount_pct") is not null)
             {
-                await UpdateAsync(tx, kind.LineTable, LineWhere(kind), sets, LineKey(kind, tenantId, h.CompanyId, req.Id, lineNo), ct);
-                if (kind.Kind == "SALES")
+                decimal net = OrderKind.NetAmount(quantity, price, Num(line, "price_unit_quantity"), discount, (await BuildContextAsync(tx, tenantId, (await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, h.CompanyId, ct))!, h.CompanyId, h.OrderDate, h.Currency, null, null, ct)).CurrencyScale);
+                if (net != Num(line, "net_amount"))
                 {
-                    if (sets.Any(x => x.Item1 == "warehouse_id")) await ReleaseLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, "WAREHOUSE_CHANGED", ct);
-                    else if (sets.FirstOrDefault(x => x.Item1 == "base_quantity") is { Item1: not null } bq)
-                        await ReduceLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, (decimal)bq.Item3! - await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, ct), ct);
-                }
-                foreach (var (field, old, @new) in logs)
-                {
-                    await LogChangeAsync(tx, kind, tenantId, h.CompanyId, req.Id, changeSet, lineNo, field, old, @new, null, ctx, at, ct);
-                    changedNames.Add($"lines/{lineNo}/{field.Name}");
+                    sets.Add(("net_amount", NpgsqlDbType.Numeric, net));
+                    logs.Add((new MasterField("net_amount", MasterKind.Amount), Normalised(MasterKind.Amount, Num(line, "net_amount").ToString(CultureInfo.InvariantCulture)), Normalised(MasterKind.Amount, net.ToString(CultureInfo.InvariantCulture))));
                 }
             }
-            await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
-            await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "CHANGED", null, ctx, null, at, ct);
-            Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":change", fingerprint, kind.Kind + "_ORDER", req.Id, ct);
-            await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.changed", "CHANGED", at, new() { ["status"] = "CHANGED", ["fields"] = changedNames }, ct);
-            OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, changedNames, null, ct);
-            await tx.CommitAsync(ct);
-            return CommandResult<OrderResult>.Ok(result, logId);
-        });
+            if (Of("warehouse_id") is not null && await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, change.LineNo, ct) != 0m)
+                problems.Add(Error("ORDER.LINE_HAS_PROGRESS", "P4", $"/lines/{i}/fields/warehouse_id", ("line_no", change.LineNo)));
+            else if (Of("warehouse_id") is { } wh)
+            {
+                if (wh.Value is null && (Str(line, "fulfilment_type") == "STOCK" || (kind.Kind == "PURCHASE")))
+                    problems.Add(Error("SCHEMA.REQUIRED_FIELD_MISSING", "P2", $"/lines/{i}/fields/warehouse_id", ("reason", "a stocked line has a warehouse")));
+                else if (wh.Value is Guid w && await WarehouseCountryAsync(tx, tenantId, h.CompanyId, w, ct) is null)
+                    problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/fields/warehouse_id", ("warehouse_id", w)));
+            }
+            foreach (string c in new[] { "origin_country", "destination_country" })
+                if (Of(c)?.Value is string code && !await ExistsAsync(tx, "select 1 from platform.ref_country where country_code = @x", tenantId, ("x", code)))
+                    problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/fields/{c}", (c, code)));
+            if (sets.Count > 0) lineWork.Add((change.LineNo, sets, logs));
+        }
+        if (problems.Count > 0) return CommandResult<OrderResult>.Rejected(problems);
+        if (headerChanges.Count == 0 && lineWork.Count == 0) return Reject(Error("SCHEMA.NO_EFFECTIVE_CHANGE", "P6", "/fields"));
+
+        DateTime at = Now();
+        Guid changeSet = Guid.NewGuid();
+        var changedNames = new List<string>();
+        if (headerChanges.Count > 0)
+        {
+            await UpdateAsync(tx, kind.HeaderTable, $"tenant_id = @t and {kind.IdColumn} = @o", headerChanges.Select(p => (p.Field.Name, DbType(p.Field.Kind), p.Value)).ToList(), [("t", tenantId), ("o", req.Id)], ct);
+            foreach (Patch p in headerChanges)
+            {
+                await LogChangeAsync(tx, kind, tenantId, h.CompanyId, req.Id, changeSet, null, p.Field, CurrentText(p.Field, current), Normalised(p.Field.Kind, p.Text), null, ctx, at, ct);
+                changedNames.Add(p.Field.Name);
+            }
+        }
+        foreach (var (lineNo, sets, logs) in lineWork)
+        {
+            await UpdateAsync(tx, kind.LineTable, LineWhere(kind), sets, LineKey(kind, tenantId, h.CompanyId, req.Id, lineNo), ct);
+            if (kind.Kind == "SALES")
+            {
+                if (sets.Any(x => x.Item1 == "warehouse_id")) await ReleaseLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, "WAREHOUSE_CHANGED", ct);
+                else if (sets.FirstOrDefault(x => x.Item1 == "base_quantity") is { Item1: not null } bq)
+                    await ReduceLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, (decimal)bq.Item3! - await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, ct), ct);
+            }
+            foreach (var (field, old, @new) in logs)
+            {
+                await LogChangeAsync(tx, kind, tenantId, h.CompanyId, req.Id, changeSet, lineNo, field, old, @new, null, ctx, at, ct);
+                changedNames.Add($"lines/{lineNo}/{field.Name}");
+            }
+        }
+        await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
+        await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "CHANGED", null, ctx, null, at, ct);
+        Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":change", fingerprint, kind.Kind + "_ORDER", req.Id, ct) : Guid.Empty;
+        await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.changed", "CHANGED", at, new() { ["status"] = "CHANGED", ["fields"] = changedNames }, ct);
+        OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, changedNames, null, ct);
+        if (owned) await tx.CommitAsync(ct);
+        return CommandResult<OrderResult>.Ok(result, logId);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -363,11 +384,7 @@ public sealed partial class OrderCommands
     public async Task<CommandResult<OrderResult>> AddLineAsync(OrderKind kind, Guid tenantId, CommandContext ctx, AddOrderLineRequest req, CancellationToken ct = default)
     {
         if (Denied(ctx, kind.OrderPermission) is { } denied) return Reject(denied);
-        var errors = ShapeOfChange(ctx, req.Id, req.ExpectedVersion);
-        Require(req.Line, "/line", errors, "item_id", "quantity", "unit_code", "unit_price");
-        var patches = Validate(req.Line, kind.LineCreate, "/line", errors);
-        foreach (Patch p in patches)
-            if (p.Value is DateOnly d && !OrderKind.DateInRange(d)) errors.Add(Error("ORDER.DATE_INVALID", "P1", "/line/" + p.Field.Name));
+        var (errors, patches) = ValidateAddLine(kind, ctx, req);
         if (errors.Count > 0) return CommandResult<OrderResult>.Rejected(errors);
         byte[] fingerprint = OrderRules.Fingerprint(kind.Resource + ":add-line", req);
 
@@ -375,32 +392,50 @@ public sealed partial class OrderCommands
         {
             await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Order, ct: ct);
             if (await ReplayAsync(tx, kind, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
-            var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, req.Id, req.ExpectedVersion, ct);
-            if (h is null) return Reject(error!);
-            var company = (await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, h.CompanyId, ct))!;
-            JsonElement current = await HeaderJsonAsync(tx, kind, tenantId, req.Id, ct);
-            DateOnly? defaultDate = DateOnly.TryParse(Str(current, kind.Kind == "SALES" ? "requested_delivery_date" : "expected_receipt_date"), CultureInfo.InvariantCulture, out DateOnly dd) ? dd : null;
-            HeaderContext hc = await BuildContextAsync(tx, tenantId, company, h.CompanyId, h.OrderDate, h.Currency, defaultDate, Str(current, "ship_from_country"), ct, await ShipToCountryAsync(tx, kind, tenantId, h.CompanyId, req.Id, ct));
-            var problems = new List<CommandError>();
-            NewLine? line = await BuildLineAsync(tx, kind, tenantId, hc, req.Line, patches, "/line", problems, ct);
-            if (line is null || problems.Count > 0) return CommandResult<OrderResult>.Rejected(problems);
-
-            int lineNo;
-            await using (var cmd = tx.Command($"select coalesce(max(line_no), 0) + 1 from core.{kind.LineTable} where tenant_id = @t and company_id = @c and {kind.IdColumn} = @o"))
-            {
-                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", h.CompanyId); cmd.Parameters.AddWithValue("o", req.Id);
-                lineNo = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
-            }
-            DateTime at = Now();
-            await InsertLineAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, line, ct);
-            await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
-            await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "LINE_ADDED", lineNo, ctx, null, at, ct);
-            Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":add-line", fingerprint, kind.Kind + "_ORDER", req.Id, ct);
-            await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.changed", "LINE_ADDED", at, new() { ["status"] = "LINE_ADDED", ["line_no"] = lineNo }, ct);
-            OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, [$"lines/{lineNo}"], new Dictionary<int, string?> { [lineNo] = line.LineRef }, ct);
-            await tx.CommitAsync(ct);
-            return CommandResult<OrderResult>.Ok(result, logId);
+            return await AddLineCoreAsync(tx, kind, tenantId, ctx, req, patches, fingerprint, ct, owned: true);
         });
+    }
+
+    /// <summary>The shape of an added line against the registry of the kind (also the sides of ic-orders:add-line).</summary>
+    internal static (List<CommandError> Errors, List<Patch> Patches) ValidateAddLine(OrderKind kind, CommandContext ctx, AddOrderLineRequest req)
+    {
+        var errors = ShapeOfChange(ctx, req.Id, req.ExpectedVersion);
+        Require(req.Line, "/line", errors, "item_id", "quantity", "unit_code", "unit_price");
+        var patches = Validate(req.Line, kind.LineCreate, "/line", errors);
+        foreach (Patch p in patches)
+            if (p.Value is DateOnly d && !OrderKind.DateInRange(d)) errors.Add(Error("ORDER.DATE_INVALID", "P1", "/line/" + p.Field.Name));
+        return (errors, patches);
+    }
+
+    /// <summary>owned false (ic-orders:add-line): the transaction is the caller's, no log row and no commit; the order of a pair is opened as part of the pair.</summary>
+    internal async Task<CommandResult<OrderResult>> AddLineCoreAsync(
+        TenantTransaction tx, OrderKind kind, Guid tenantId, CommandContext ctx, AddOrderLineRequest req, List<Patch> patches, byte[] fingerprint, CancellationToken ct, bool owned)
+    {
+        var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, req.Id, req.ExpectedVersion, ct, pair: !owned);
+        if (h is null) return Reject(error!);
+        var company = (await JournalDocumentPoster.ReadCompanyAsync(tx, tenantId, h.CompanyId, ct))!;
+        JsonElement current = await HeaderJsonAsync(tx, kind, tenantId, req.Id, ct);
+        DateOnly? defaultDate = DateOnly.TryParse(Str(current, kind.Kind == "SALES" ? "requested_delivery_date" : "expected_receipt_date"), CultureInfo.InvariantCulture, out DateOnly dd) ? dd : null;
+        HeaderContext hc = await BuildContextAsync(tx, tenantId, company, h.CompanyId, h.OrderDate, h.Currency, defaultDate, Str(current, "ship_from_country"), ct, await ShipToCountryAsync(tx, kind, tenantId, h.CompanyId, req.Id, ct));
+        var problems = new List<CommandError>();
+        NewLine? line = await BuildLineAsync(tx, kind, tenantId, hc, req.Line, patches, "/line", problems, ct);
+        if (line is null || problems.Count > 0) return CommandResult<OrderResult>.Rejected(problems);
+
+        int lineNo;
+        await using (var cmd = tx.Command($"select coalesce(max(line_no), 0) + 1 from core.{kind.LineTable} where tenant_id = @t and company_id = @c and {kind.IdColumn} = @o"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", h.CompanyId); cmd.Parameters.AddWithValue("o", req.Id);
+            lineNo = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+        }
+        DateTime at = Now();
+        await InsertLineAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, line, ct);
+        await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
+        await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "LINE_ADDED", lineNo, ctx, null, at, ct);
+        Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":add-line", fingerprint, kind.Kind + "_ORDER", req.Id, ct) : Guid.Empty;
+        await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.changed", "LINE_ADDED", at, new() { ["status"] = "LINE_ADDED", ["line_no"] = lineNo }, ct);
+        OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, [$"lines/{lineNo}"], new Dictionary<int, string?> { [lineNo] = line.LineRef }, ct);
+        if (owned) await tx.CommitAsync(ct);
+        return CommandResult<OrderResult>.Ok(result, logId);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -418,60 +453,73 @@ public sealed partial class OrderCommands
         OrderKind kind, Guid tenantId, CommandContext ctx, Guid id, long expectedVersion, int? lineNo, string reason, string target, string command, byte[] fingerprint, CancellationToken ct)
     {
         if (Denied(ctx, kind.OrderPermission) is { } denied) return Reject(denied);
-        var errors = ShapeOfChange(ctx, id, expectedVersion);
-        if (ReasonError(reason) is { } re) errors.Add(re);
-        if (target == "CLOSED" && lineNo is null) errors.Add(Error("SCHEMA.REQUIRED_FIELD_MISSING", "P1", "/line_no"));
+        var errors = ValidateEnd(ctx, id, expectedVersion, lineNo, reason, target);
         if (errors.Count > 0) return CommandResult<OrderResult>.Rejected(errors);
 
         return await RunAsync(async () =>
         {
             await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Order, ct: ct);
             if (await ReplayAsync(tx, kind, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
-            var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, id, expectedVersion, ct);
-            if (h is null) return Reject(error!);
-            var lines = await ReadLinesAsync(tx, kind, tenantId, h.CompanyId, id, ct);
-            var affected = new List<int>();
-            if (lineNo is { } n)
-            {
-                if (!lines.TryGetValue(n, out JsonElement line)) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/line_no", ("line_no", n)));
-                if (Str(line, "line_status") != "OPEN") return Reject(Error("ORDER.LINE_NOT_OPEN", "P2", "/line_no", ("line_no", n), ("status", Str(line, "line_status"))));
-                affected.Add(n);
-            }
-            else affected.AddRange(lines.Where(l => Str(l.Value, "line_status") == "OPEN").Select(l => l.Key));
-
-            if (target == "CANCELLED")
-                foreach (int cancelLine in affected)
-                    if (await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, id, cancelLine, ct) != 0m || (kind.Kind == "SALES" && await HasInvoiceLineAsync(tx, tenantId, h.CompanyId, id, cancelLine, ct)))
-                        return Reject(Error("ORDER.LINE_HAS_PROGRESS", "P4", "/line_no", ("line_no", cancelLine), ("reason", "a line with deliveries, receipts or invoices is short-closed, not cancelled")));
-            DateTime at = Now();
-            Guid changeSet = Guid.NewGuid();
-            var field = new MasterField("line_status", MasterKind.Code, 50);
-            foreach (int endedLine in affected)
-            {
-                await UpdateAsync(tx, kind.LineTable, LineWhere(kind), [("line_status", NpgsqlDbType.Text, target)], LineKey(kind, tenantId, h.CompanyId, id, endedLine), ct);
-                await LogChangeAsync(tx, kind, tenantId, h.CompanyId, id, changeSet, endedLine, field, "OPEN", target, reason, ctx, at, ct);
-                if (kind.Kind == "SALES") await ReleaseLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, id, endedLine, reason, ct);
-            }
-            if (lineNo is null)
-            {
-                await BumpAsync(tx, kind, tenantId, id, "CANCELLED", ct);
-                await AddEventAsync(tx, kind, tenantId, h.CompanyId, id, "CANCELLED", null, ctx, reason, at, ct);
-                await OutboxAsync(tx, kind, tenantId, h.CompanyId, id, ctx, "order.cancelled", "CANCELLED", at, new() { ["status"] = "CANCELLED", ["reason_code"] = reason }, ct);
-            }
-            else
-            {
-                bool closing = target == "CLOSED";
-                await AddEventAsync(tx, kind, tenantId, h.CompanyId, id, closing ? "LINE_CLOSED" : "LINE_CANCELLED", lineNo, ctx, reason, at, ct);
-                await OutboxAsync(tx, kind, tenantId, h.CompanyId, id, ctx, closing ? "order.line_closed" : "order.changed", closing ? "LINE_CLOSED" : "LINE_CANCELLED", at,
-                    new() { ["status"] = closing ? "LINE_CLOSED" : "LINE_CANCELLED", ["line_no"] = lineNo, ["reason_code"] = reason }, ct);
-                string? finished = await FinishIfNoOpenLinesAsync(tx, kind, tenantId, h.CompanyId, id, ctx, at, ct);
-                await BumpAsync(tx, kind, tenantId, id, finished, ct);   // one version for the command, with the status when the last line ended
-            }
-            Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, command, fingerprint, kind.Kind + "_ORDER", id, ct);
-            OrderResult result = await ResultAsync(tx, kind, tenantId, id, affected.Select(n => $"lines/{n}/line_status").ToList(), null, ct);
-            await tx.CommitAsync(ct);
-            return CommandResult<OrderResult>.Ok(result, logId);
+            return await EndLinesCoreAsync(tx, kind, tenantId, ctx, id, expectedVersion, lineNo, reason, target, command, fingerprint, ct, owned: true);
         });
+    }
+
+    internal static List<CommandError> ValidateEnd(CommandContext ctx, Guid id, long expectedVersion, int? lineNo, string reason, string target)
+    {
+        var errors = ShapeOfChange(ctx, id, expectedVersion);
+        if (ReasonError(reason) is { } re) errors.Add(re);
+        if (target == "CLOSED" && lineNo is null) errors.Add(Error("SCHEMA.REQUIRED_FIELD_MISSING", "P1", "/line_no"));
+        return errors;
+    }
+
+    /// <summary>Closes or cancels in a transaction: with owned false (ic-orders:cancel and :close-line) the transaction is the caller's, no log row and no commit.</summary>
+    internal async Task<CommandResult<OrderResult>> EndLinesCoreAsync(
+        TenantTransaction tx, OrderKind kind, Guid tenantId, CommandContext ctx, Guid id, long expectedVersion, int? lineNo, string reason, string target, string command, byte[] fingerprint, CancellationToken ct, bool owned)
+    {
+        var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, id, expectedVersion, ct, pair: !owned);
+        if (h is null) return Reject(error!);
+        var lines = await ReadLinesAsync(tx, kind, tenantId, h.CompanyId, id, ct);
+        var affected = new List<int>();
+        if (lineNo is { } n)
+        {
+            if (!lines.TryGetValue(n, out JsonElement line)) return Reject(Error("CONFIG.INVALID_REFERENCE", "P2", "/line_no", ("line_no", n)));
+            if (Str(line, "line_status") != "OPEN") return Reject(Error("ORDER.LINE_NOT_OPEN", "P2", "/line_no", ("line_no", n), ("status", Str(line, "line_status"))));
+            affected.Add(n);
+        }
+        else affected.AddRange(lines.Where(l => Str(l.Value, "line_status") == "OPEN").Select(l => l.Key));
+
+        if (target == "CANCELLED")
+            foreach (int cancelLine in affected)
+                if (await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, id, cancelLine, ct) != 0m || (kind.Kind == "SALES" && await HasInvoiceLineAsync(tx, tenantId, h.CompanyId, id, cancelLine, ct)))
+                    return Reject(Error("ORDER.LINE_HAS_PROGRESS", "P4", "/line_no", ("line_no", cancelLine), ("reason", "a line with deliveries, receipts or invoices is short-closed, not cancelled")));
+        DateTime at = Now();
+        Guid changeSet = Guid.NewGuid();
+        var field = new MasterField("line_status", MasterKind.Code, 50);
+        foreach (int endedLine in affected)
+        {
+            await UpdateAsync(tx, kind.LineTable, LineWhere(kind), [("line_status", NpgsqlDbType.Text, target)], LineKey(kind, tenantId, h.CompanyId, id, endedLine), ct);
+            await LogChangeAsync(tx, kind, tenantId, h.CompanyId, id, changeSet, endedLine, field, "OPEN", target, reason, ctx, at, ct);
+            if (kind.Kind == "SALES") await ReleaseLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, id, endedLine, reason, ct);
+        }
+        if (lineNo is null)
+        {
+            await BumpAsync(tx, kind, tenantId, id, "CANCELLED", ct);
+            await AddEventAsync(tx, kind, tenantId, h.CompanyId, id, "CANCELLED", null, ctx, reason, at, ct);
+            await OutboxAsync(tx, kind, tenantId, h.CompanyId, id, ctx, "order.cancelled", "CANCELLED", at, new() { ["status"] = "CANCELLED", ["reason_code"] = reason }, ct);
+        }
+        else
+        {
+            bool closing = target == "CLOSED";
+            await AddEventAsync(tx, kind, tenantId, h.CompanyId, id, closing ? "LINE_CLOSED" : "LINE_CANCELLED", lineNo, ctx, reason, at, ct);
+            await OutboxAsync(tx, kind, tenantId, h.CompanyId, id, ctx, closing ? "order.line_closed" : "order.changed", closing ? "LINE_CLOSED" : "LINE_CANCELLED", at,
+                new() { ["status"] = closing ? "LINE_CLOSED" : "LINE_CANCELLED", ["line_no"] = lineNo, ["reason_code"] = reason }, ct);
+            string? finished = await FinishIfNoOpenLinesAsync(tx, kind, tenantId, h.CompanyId, id, ctx, at, ct);
+            await BumpAsync(tx, kind, tenantId, id, finished, ct);   // one version for the command, with the status when the last line ended
+        }
+        Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, command, fingerprint, kind.Kind + "_ORDER", id, ct) : Guid.Empty;
+        OrderResult result = await ResultAsync(tx, kind, tenantId, id, affected.Select(n => $"lines/{n}/line_status").ToList(), null, ct);
+        if (owned) await tx.CommitAsync(ct);
+        return CommandResult<OrderResult>.Ok(result, logId);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -480,6 +528,22 @@ public sealed partial class OrderCommands
     public async Task<CommandResult<OrderResult>> ChangeLineDatesAsync(OrderKind kind, Guid tenantId, CommandContext ctx, ChangeLineDatesRequest req, CancellationToken ct = default)
     {
         if (Denied(ctx, kind.OrderPermission) is { } denied) return Reject(denied);
+        var (errors, work, promise) = ValidateLineDates(kind, ctx, req);
+        if (promise is not null) return Reject(promise);
+        if (errors.Count > 0) return CommandResult<OrderResult>.Rejected(errors);
+        byte[] fingerprint = OrderRules.Fingerprint(kind.Resource + ":change-line-dates", req);
+
+        return await RunAsync(async () =>
+        {
+            await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Order, ct: ct);
+            if (await ReplayAsync(tx, kind, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
+            return await ChangeLineDatesCoreAsync(tx, kind, tenantId, ctx, req, work, fingerprint, ct, owned: true);
+        });
+    }
+
+    /// <summary>The shape of a change of line dates (also the sides of ic-orders:change-line-dates); Promise is the missing permission of a confirmed_date.</summary>
+    internal static (List<CommandError> Errors, List<(LineChange Change, List<Patch> Patches)> Work, CommandError? Promise) ValidateLineDates(OrderKind kind, CommandContext ctx, ChangeLineDatesRequest req)
+    {
         var errors = ShapeOfChange(ctx, req.Id, req.ExpectedVersion);
         if (req.Lines is null or { Count: 0 }) errors.Add(Error("SCHEMA.REQUIRED_FIELD_MISSING", "P1", "/lines"));
         var work = new List<(LineChange Change, List<Patch> Patches)>();
@@ -490,47 +554,46 @@ public sealed partial class OrderCommands
             foreach (Patch p in patches)
             {
                 if (p.Value is DateOnly d && !OrderKind.DateInRange(d)) errors.Add(Error("ORDER.DATE_INVALID", "P1", $"/lines/{i}/fields/{p.Field.Name}"));
-                if (p.Field.Name == "confirmed_date" && Denied(ctx, OrderKind.PromisePermission) is { } promise) return Reject(promise);
+                if (p.Field.Name == "confirmed_date" && Denied(ctx, OrderKind.PromisePermission) is { } promise) return (errors, work, promise);
             }
             work.Add((req.Lines[i], patches));
         }
-        if (errors.Count > 0) return CommandResult<OrderResult>.Rejected(errors);
-        byte[] fingerprint = OrderRules.Fingerprint(kind.Resource + ":change-line-dates", req);
+        return (errors, work, null);
+    }
 
-        return await RunAsync(async () =>
+    /// <summary>owned false (ic-orders:change-line-dates): the transaction is the caller's, no log row and no commit.</summary>
+    internal async Task<CommandResult<OrderResult>> ChangeLineDatesCoreAsync(
+        TenantTransaction tx, OrderKind kind, Guid tenantId, CommandContext ctx, ChangeLineDatesRequest req, List<(LineChange Change, List<Patch> Patches)> work, byte[] fingerprint, CancellationToken ct, bool owned)
+    {
+        var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, req.Id, req.ExpectedVersion, ct, pair: !owned);
+        if (h is null) return Reject(error!);
+        var existing = await ReadLinesAsync(tx, kind, tenantId, h.CompanyId, req.Id, ct);
+        var problems = new List<CommandError>();
+        var changes = new List<(int LineNo, Patch Patch, string? Old)>();
+        for (int i = 0; i < work.Count; i++)
         {
-            await using TenantTransaction tx = await TenantTransaction.BeginAsync(source, tenantId, CommandRole.Order, ct: ct);
-            if (await ReplayAsync(tx, kind, tenantId, ctx, fingerprint, ct) is { } replay) return replay;
-            var (h, error) = await OpenForChangeAsync(tx, kind, tenantId, req.Id, req.ExpectedVersion, ct);
-            if (h is null) return Reject(error!);
-            var existing = await ReadLinesAsync(tx, kind, tenantId, h.CompanyId, req.Id, ct);
-            var problems = new List<CommandError>();
-            var changes = new List<(int LineNo, Patch Patch, string? Old)>();
-            for (int i = 0; i < work.Count; i++)
-            {
-                if (!existing.TryGetValue(work[i].Change.LineNo, out JsonElement line)) { problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/line_no", ("line_no", work[i].Change.LineNo))); continue; }
-                if (Str(line, "line_status") != "OPEN") { problems.Add(Error("ORDER.LINE_NOT_OPEN", "P2", $"/lines/{i}/line_no", ("line_no", work[i].Change.LineNo), ("status", Str(line, "line_status")))); continue; }
-                foreach (Patch p in work[i].Patches)
-                    if (Normalised(p.Field.Kind, p.Text) != CurrentText(p.Field, line)) changes.Add((work[i].Change.LineNo, p, CurrentText(p.Field, line)));
-            }
-            if (problems.Count > 0) return CommandResult<OrderResult>.Rejected(problems);
-            if (changes.Count == 0) return Reject(Error("SCHEMA.NO_EFFECTIVE_CHANGE", "P6", "/lines"));
+            if (!existing.TryGetValue(work[i].Change.LineNo, out JsonElement line)) { problems.Add(Error("CONFIG.INVALID_REFERENCE", "P2", $"/lines/{i}/line_no", ("line_no", work[i].Change.LineNo))); continue; }
+            if (Str(line, "line_status") != "OPEN") { problems.Add(Error("ORDER.LINE_NOT_OPEN", "P2", $"/lines/{i}/line_no", ("line_no", work[i].Change.LineNo), ("status", Str(line, "line_status")))); continue; }
+            foreach (Patch p in work[i].Patches)
+                if (Normalised(p.Field.Kind, p.Text) != CurrentText(p.Field, line)) changes.Add((work[i].Change.LineNo, p, CurrentText(p.Field, line)));
+        }
+        if (problems.Count > 0) return CommandResult<OrderResult>.Rejected(problems);
+        if (changes.Count == 0) return Reject(Error("SCHEMA.NO_EFFECTIVE_CHANGE", "P6", "/lines"));
 
-            DateTime at = Now();
-            Guid changeSet = Guid.NewGuid();
-            foreach (var group in changes.GroupBy(c => c.LineNo))
-            {
-                await UpdateAsync(tx, kind.LineTable, LineWhere(kind), group.Select(c => (c.Patch.Field.Name, NpgsqlDbType.Date, c.Patch.Value)).ToList(), LineKey(kind, tenantId, h.CompanyId, req.Id, group.Key), ct);
-                foreach (var c in group) await LogChangeAsync(tx, kind, tenantId, h.CompanyId, req.Id, changeSet, c.LineNo, c.Patch.Field, c.Old, c.Patch.Text, null, ctx, at, ct);
-                await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "DATE_CHANGED", group.Key, ctx, null, at, ct);
-            }
-            await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
-            Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":change-line-dates", fingerprint, kind.Kind + "_ORDER", req.Id, ct);
-            await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.date_changed", "DATE_CHANGED", at,
-                new() { ["lines"] = changes.Select(c => c.LineNo).Distinct().Order().ToArray() }, ct);
-            OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, changes.Select(c => $"lines/{c.LineNo}/{c.Patch.Field.Name}").ToList(), null, ct);
-            await tx.CommitAsync(ct);
-            return CommandResult<OrderResult>.Ok(result, logId);
-        });
+        DateTime at = Now();
+        Guid changeSet = Guid.NewGuid();
+        foreach (var group in changes.GroupBy(c => c.LineNo))
+        {
+            await UpdateAsync(tx, kind.LineTable, LineWhere(kind), group.Select(c => (c.Patch.Field.Name, NpgsqlDbType.Date, c.Patch.Value)).ToList(), LineKey(kind, tenantId, h.CompanyId, req.Id, group.Key), ct);
+            foreach (var c in group) await LogChangeAsync(tx, kind, tenantId, h.CompanyId, req.Id, changeSet, c.LineNo, c.Patch.Field, c.Old, c.Patch.Text, null, ctx, at, ct);
+            await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "DATE_CHANGED", group.Key, ctx, null, at, ct);
+        }
+        await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
+        Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":change-line-dates", fingerprint, kind.Kind + "_ORDER", req.Id, ct) : Guid.Empty;
+        await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.date_changed", "DATE_CHANGED", at,
+            new() { ["lines"] = changes.Select(c => c.LineNo).Distinct().Order().ToArray() }, ct);
+        OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, changes.Select(c => $"lines/{c.LineNo}/{c.Patch.Field.Name}").ToList(), null, ct);
+        if (owned) await tx.CommitAsync(ct);
+        return CommandResult<OrderResult>.Ok(result, logId);
     }
 }

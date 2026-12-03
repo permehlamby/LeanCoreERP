@@ -843,6 +843,97 @@ PROPOSED, written down so that spec and code agree. It builds on 09, 3 and 12, 1
 1. **Built.** No migration. `invoice-issue-records:list` (`read.ledger`): filters `company_id`, `invoice_kind`, `invoice_id`, `document_id`, `delivery_channel`, `document_sha256` (hexadecimal, case-insensitive), `issued_from` and `issued_to`; order `issued_at`, `issue_id`; signed cursors, default limit 100, maximum 500. Errors `READ.INVALID_FILTER`, `READ.CURSOR_INVALID`, `READ.LIMIT_EXCEEDED`. Implemented in `InvoiceIssueReads`.
 2. **Not built.** Nothing of the list itself (the `issue_state` filter and the include `issue_records` of the invoice lists exist since F-IMPL-90).
 
+### 13.2de Reads of intercompany document pairs (F-IMPL-153, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 8, 6.7 and on 13.2cv, 13.2cw, 13.2da. No migration. Implemented in `DocumentReads`.
+
+1. **Built.** `sales-deliveries:list`, `purchase-receipts:list`, `sales-invoices:list` and `purchase-invoices:list` take the filter `ic_transaction_id` (the id of the order pair, 6.7): the documents of the company that belong to that pair (a delivery or receipt through `ic_delivery_link`, a reversal included; an invoice through its own `ic_transaction_id`). The filter is part of the signed cursor. The lists of returns reject it (`READ.INVALID_FILTER`).
+2. **Counterpart.** The `:get` of the same four resources takes the include `ic_pair`: for a delivery or receipt the row of `ic_delivery_link` with `counterpart_company_id` and `counterpart_document_id` (the receipt of the buyer or the delivery of the seller); for an invoice the same two fields of the invoice posted with it (the side keys `#1` and `#2` of 6.7), `ic_transaction_id` included. A document that is not part of a pair gives `ic_pair` null. The include is not offered for returns (`READ.INVALID_FILTER`).
+3. **Not built.** A list of the invoice pairs as pairs (one row per pair); the buyer's tax derived from the seller's per line.
+
+### 13.2dd Add line and dates for an intercompany order pair (F-IMPL-152, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 4.4, 6.7 and on 13.2cy, 13.2cz. No migration. **11, 6.7 gets two commands that it did not list**, `ic-orders:add-line` and `ic-orders:change-line-dates` (permission `ic.order`), because the guard of 13.2cy (`ORDER.IC_PAIR_CHANGE_REQUIRED`) leaves no other way to add a line to a pair or to change its dates.
+
+1. **Built.** `ic-orders:add-line`: `ic_transaction_id`, `sales_expected_version`, `purchase_expected_version`, `line` in the shape of a line of `ic-orders:create` (`buyer_warehouse_id` is the buyer's warehouse). The line is added to both orders on the paths of `sales-orders:add-line` and `purchase-orders:add-line` and gets the same line number on both sides. `ic-orders:change-line-dates`: the same versions and `lines` of `line_no` with `requested_date` and `confirmed_date`, applied to both orders on the path of `:change-line-dates`; `confirmed_date` also needs the promise permission (`AUTH.PERMISSION_MISSING`).
+2. **Header date.** `ic-orders:change` accepts the header field `delivery_date` besides `header_text`: it is `requested_delivery_date` of the sales order and `expected_receipt_date` of the purchase order.
+3. **As the other IC commands.** Each side with its own expected version, in company order, one transaction, one `command_log` row, the side keys `key#1` and `key#2`, a rejected side rejects the pair with the path prefix `sales_order` or `purchase_order`. The result is the pair of orders.
+4. **Not built.** A filter on the pair in the lists of deliveries and invoices, reads of invoice pairs, the buyer's tax derived from the seller's per line.
+
+### 13.2dc Tax between the companies of an intercompany invoice (F-IMPL-151, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 8.4 and on 13.2cv, 13.2db. No migration. It replaces `LIMIT.IC_INVOICE_TAX_NOT_BUILT` (13.2cu item 5), which is removed.
+
+1. **Built.** `ic-invoices:create`: each line takes the optional fields `buyer_tax_code_id` and `buyer_tax_amount`, stated together (else `SCHEMA.INVALID_VALUE`; the amount is 0 or more). The seller's AR invoice is taxed by the tax planner as any sales invoice (the order line's tax class and geography). The buyer's AP invoice takes the stated code and amount as the input tax of the line, and its declared gross is the net plus tax of the lines; the buyer's own tax check (08, 5.2: `TAX.AMOUNT_OUT_OF_TOLERANCE`, `TAX.CODE_DIFFERS_FROM_DETERMINED`) applies and rejects the pair with the path `purchase_invoice/...`.
+2. **Equal tax.** After both sides the tax of the two invoices must be the same amount, otherwise the pair is rejected with `ORDER.IC_INVOICE_TAX_MISMATCH` (`tax_sales`, `tax_purchase`) and nothing is kept. The buyer's lines without a tax code carry no tax, so a taxed seller invoice over untaxed buyer lines is a mismatch.
+3. **Reversal.** `ic-invoices:reverse` reverses both invoices with their tax lines (tested).
+4. **Not built.** The buyer's tax is not derived from the seller's per line: the caller states it. Add line and changed dates for a pair, a filter on the pair in the lists of deliveries and invoices.
+
+### 13.2db Foreign currency in intercompany documents (F-IMPL-150, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 7.2 and on 13.2bb, 13.2cv, 13.2cw. No migration.
+
+1. **Checked and built.** An order pair in a foreign currency (one order currency for both sides, 6.7) is delivered, received, invoiced and reversed on the paths that already carry foreign currency: each company converts at its own rates (ADR-016), the buyer's receipt is valued at the order price at the rate of the receipt date, and the GR/IR clearing of the invoice posts the exchange difference (03) when the rates of the two dates differ. Tests: a service pair in USD invoiced and reversed (both receivables and payables 4200 at the rate 7.0, the reconciliation has no difference), and a goods pair in USD delivered, invoiced and both reversed.
+2. **Fix.** `ic-invoices:create` did not catch the rejection that the matching of the buyer's invoice raises under its locks (here `SERIES.NO_ASSIGNMENT`: the buyer has no series for the document type of the exchange difference); it escaped as an exception. It is now a rejection of the pair with the path `purchase_invoice/...` and nothing is kept.
+3. **Not built.** Tax between the companies, add line and changed dates for a pair, a filter on the pair in the lists of deliveries and invoices.
+
+### 13.2da Reads of intercompany order pairs (F-IMPL-149, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 8 and on 13.2ba, 13.2cv. No migration, no new command.
+
+1. **Built.** `sales-orders:list` and `purchase-orders:list` take the filter `ic_transaction_id` (11, 8): the order of the pair in each company. The header of `:get` and `:list` shows `ic_transaction_id` as before.
+2. **Built.** `sales-orders:get` and `purchase-orders:get` take the include `ic_pair`: the row of `ic_order_link` (the two companies and the two orders) and `deliveries`, the rows of `ic_delivery_link` of the pair (`delivery_id`, `receipt_id`, and for a reversal `reversal_of_ic_delivery_id`), oldest first. An order with no `ic_transaction_id` has no `ic_pair`.
+3. **Not built.** A filter on the pair in the lists of deliveries, receipts and invoices, the reads of the invoice pairs (their link is the key of 13.2cw), tax between the companies, add line and changed dates for a pair.
+
+### 13.2cz Cancelling and short-closing an intercompany order pair (F-IMPL-148, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 4.4, 6.7 and on 13.2cy. No migration. **11, 6.7 gets two commands that it did not list**, `ic-orders:cancel` and `ic-orders:close-line` (permission `ic.order`), because the guard of 13.2cy leaves no other way to end a line of a pair.
+
+1. **Built.** `ic-orders:cancel`: `ic_transaction_id`, `sales_expected_version`, `purchase_expected_version`, `reason_code`, optional `line_no` (one line, else both orders). `ic-orders:close-line`: the same with a required `line_no`, the short-close of a line that is partly delivered or invoiced. The result is the pair of orders.
+2. **Pair.** One transaction, each side on the path of `:cancel` and `:close-line` of the single-company orders (only the undelivered and uninvoiced part is cancelled, `ORDER.LINE_HAS_PROGRESS`; an order with no open line is CLOSED or CANCELLED), the order rows locked in company order. A rejected side rejects the pair, its paths prefixed `sales_order` or `purchase_order`. One log row, side keys `#1` and `#2`.
+3. **Changes to the single-company code.** `OrderCommands.EndLinesCoreAsync` runs the end in the transaction of the caller (`owned: false`); `ValidateEnd` is the shape check.
+4. **Not built.** Add line and changed dates for a pair, the reads of the link rows, tax between the companies.
+
+### 13.2cy Changing an intercompany order pair (F-IMPL-147, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 4.4, 6.7 and on 13.2ba. No migration.
+
+1. **Built.** `ic-orders:change` (`ic.order`): `ic_transaction_id`, `sales_expected_version`, `purchase_expected_version`, optional `fields` (only `header_text`, applied to both orders) and `lines[]` with `line_no` and `fields`. A line change names the fields of 6.1 that both lines have (`quantity`, `unit_price`, `discount_pct`, `description`, `line_text`, `origin_country`, `destination_country`, the tolerances) and is applied to both lines; `warehouse_id` is the seller's and `buyer_warehouse_id` the buyer's. The result is the pair of orders as of `ic-orders:create`.
+2. **Pair.** One transaction; each order is changed on the path of `sales-orders:change` and `purchase-orders:change` (the rules of 4.4: quantity not below progress, price locked once invoiced, warehouse locked once fulfilled), the order rows locked in company order, each side with its own expected version (`CONFIG.ROW_VERSION_MISMATCH`). A rejected side rejects the pair and its paths are prefixed `sales_order` or `purchase_order`. One log row; the side keys are the key with `#1` and `#2`.
+3. **Guard.** Every change command of the single-company orders (`:change`, `:add-line`, `:close-line`, `:cancel`, `:change-line-dates`) rejects an order that has an `ic_transaction_id` with `ORDER.IC_PAIR_CHANGE_REQUIRED` (11, 6.7: a change of one order of the pair alone).
+4. **Changes to the single-company code.** `OrderCommands.ChangeCoreAsync` runs the change in the transaction of the caller (`owned: false`); `ValidateChange` is the shape check; `OpenForChangeAsync` has the guard of 3 unless it is called by the pair.
+5. **Not built.** Add line and changed dates for a pair (the guard blocks the single commands, there is no pair command; cancel and close line are 13.2cz), the reads of the link rows, tax between the companies.
+
+### 13.2cx Stock lines in intercompany invoices (F-IMPL-146, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 7.2 and on 13.2bb, 13.2cv. No migration, no new command.
+
+1. **Built.** `ic-invoices:create` takes lines of goods (`fulfilment_type` STOCK) as it takes service lines: `order_line_no` and `quantity`. The seller's invoice is limited by the delivered quantity (policy DELIVERED) or the ordered quantity (ORDERED), as in 6.4. The buyer's invoice matches the receipts of `ic-deliveries:post` (three-way, first receipt first) at the price of the purchase order line, so the price difference is zero and the GR/IR credit of the receipt is cleared against the GR/IR debit of the invoice at the same value (7.2).
+2. **Tests.** A delivery of 5 of 8 pieces invoiced for 5: both gross amounts 500, the GR/IR of the buyer nets to zero and has no open item, one more piece is refused, and the reversal of the pair (13.2cw) opens the GR/IR item again.
+3. **Not built.** Naming the delivery of a line (`ic_delivery_id`, the receipts are taken in order), tax between the companies, `ic-orders:change`, the reads of the link rows.
+
+### 13.2cw Reversal of intercompany invoices (F-IMPL-145, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 6.4, 7.4 and on 13.2bb. No migration.
+
+1. **Built.** `ic-invoices:reverse` (`ic.invoice`): `ic_transaction_id`, `sales_invoice_id` (the seller's invoice of the pair; an order pair has any number of invoice pairs), `reason_code`, optional `posting_date`. The buyer's invoice is the one that was posted with it: the key of the buyer's invoice is the key of the seller's with `#2` instead of `#1` (no link table). An invoice that is not of the pair, or not posted by `ic-invoices:create`, is `REVERSAL.NOT_FOUND`.
+2. **Pair.** One transaction of the clearing role (both receivable and payable have open items that the automatic clearing of the mirror closes). Both sides are reversed on the paths of `sales-invoices:reverse` and `purchase-invoices:reverse` with the side keys of the command (`#1`, `#2`) in company order; the mirror journals carry the id and the marker as their originals. One log row, one commit; a rejected side (closed period, a cleared receivable or payable, a credit note) rejects the pair and its error paths are prefixed `sales_invoice` or `purchase_invoice`. A replay returns the same pair.
+3. **Progress.** The invoiced quantity of both order lines is restored by the mirror link rows, so the quantity can be invoiced again.
+4. **Change to the single-company commands.** `SalesInvoiceCommands.ReverseInternalAsync` and `PurchaseInvoiceCommands.ReverseInternalAsync` take the transaction of the caller (`shared`): no permission check, no log row, no commit, the fingerprint of the pair. `sales-invoices:reverse` and `purchase-invoices:reverse` call them without it.
+5. **Not built.** the reads of the link rows, tax between the companies, add line, close line and cancel for a pair (13.2cy).
+
+### 13.2cv Intercompany deliveries (F-IMPL-144, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 5.1, 5.2 and on 13.2bb. **Migration 0079** (the owner applies it).
+
+1. **Built.** `ic-deliveries:post` (`ic.deliver`): `ic_transaction_id` (the pair of `ic-orders:create`), `delivery_date`, optional `seller_warehouse_id`, `buyer_warehouse_id`, `source_document_ref`, `lines[]` with `line_ref`, `order_line_no` (the same line number in both orders), `quantity`, `unit_code`, optional warehouse and location per side and `tracking` (the lot or serial is the same on both sides). The sales delivery of the seller and the purchase receipt of the buyer are posted in one transaction on the paths of `sales-deliveries:post` and `purchase-receipts:post`, so every rule of those commands applies to each side (stock cover, tolerance, tracking, periods).
+2. **Values.** The seller's stock leaves at its own cost (COGS against INVENTORY). The buyer's receipt is valued at the price of its purchase order line against GR/IR. The journals of both sides carry no intercompany marker (11, 6.7): the marker belongs to the invoices.
+3. **Pair.** Side keys are the key of the command with `#1` (sales) and `#2` (purchase); the sides are posted in company order. One log row, one commit; a rejected side rejects the pair and the path of its errors is prefixed `sales_delivery` or `purchase_receipt`. A replay returns the same pair; the same key with another request is `IDEMPOTENCY.KEY_REUSED_DIFFERENT_REQUEST`.
+4. **Link (migration 0079).** `ic_delivery_link` (`ic_delivery_id`, `ic_transaction_id`, `sales_company_id`, `delivery_id`, `purchase_company_id`, `receipt_id`, `reversal_of_ic_delivery_id`, audit columns). Append only.
+5. **Reversal.** `ic-deliveries:reverse` (`ic.deliver`): `ic_delivery_id`, `reason_code`, optional `posting_date`. Both sides are reversed with the same reason on the paths of `sales-deliveries:reverse` and `purchase-receipts:reverse`; the reversal is a link row of its own with `reversal_of_ic_delivery_id`. Codes: `REVERSAL.NOT_FOUND`, `REVERSAL.ALREADY_REVERSED`, `REVERSAL.TYPE_NOT_REVERSIBLE` (a reversal), `REVERSAL.REASON_REQUIRED`, `REVERSAL.REASON_NOT_ALLOWED`.
+6. **Changes to the single-company commands.** `FulfilmentCommands.PostSideAsync` and `ReverseSideAsync` run one side in a transaction of the caller (`owned: false`, no log row, no commit); `PostReceiptAsync`, `PostDeliveryAsync` and the reversals call them with `owned: true`.
+7. **Not built.** `ic-orders:change`, the reads of the link rows, tax between the companies.
+
 ### 13.2cu The e-invoice data set (F-IMPL-142, 2026-12-03)
 
 PROPOSED, written down so that spec and code agree. It builds on 12, 10 and 22.
@@ -1326,7 +1417,7 @@ PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 6.4, 7
 3. **Progress.** The invoiced quantity of both order lines grows by the same amount; a quantity that one side cannot take rejects the pair.
 4. **Changes to the single-company commands.** `SalesInvoiceCommands.CreateCoreAsync` and `PurchaseInvoiceCommands.PostCoreAsync` take the pair id, the counterpart and `owned` (no log row, no commit); both header inserts write `ic_transaction_id`. `purchase-invoices:post` sends no tax amount to the journal for a line without tax code and with tax amount 0 (it was refused as `tax_amount_tc` without a code).
 5. **New codes.** `ORDER.IC_ORDER_PAIR_NOT_FOUND`; `LIMIT.IC_INVOICE_TAX_NOT_BUILT` (an invoice with tax on either side).
-6. **Not built.** Stock lines (they need `ic-deliveries:post` and the GR/IR clearing of 7.2), tax between the companies, foreign currency, a default quantity from what is open, `ic-invoices:reverse`, `ic-orders:change`.
+6. **Not built.** Tax between the companies, a default quantity from what is open, `ic-orders:change`.
 
 ### 13.2ba Intercompany orders (F-IMPL-82, 2026-11-26)
 
@@ -1337,7 +1428,7 @@ PROPOSED, written down so that spec and code agree. It builds on 11, 6.7, 13.2u 
 3. **One transaction.** The two orders are created in company order (the number counters are locked in one order), both carry `ic_transaction_id`, the keys are the key of the command with #1 (sales) and #2 (purchase), the command log has the base key and replays both orders. The order events and outbox events of the single-company create are written for each order.
 4. **Refactor.** `OrderCommands.ValidateCreate` is the shape check of a create, and `CreateCoreAsync` takes the transaction of the caller (no log row, no commit) and the `ic_transaction_id`.
 5. **Deviations.** The purchase side needs a ship-from country for its lines (6.2); it is `ship_from_country` of the request and not derived from the seller's warehouse. `ic-orders:change` and the rule that either order is rejected for change while the pair exists are not built.
-6. **Not built.** `ic-orders:change`, `ic-deliveries:post`, `ic-invoices:create`, the reads of `ic_order_link` and the filter `ic_transaction_id` of the order reads.
+6. **Not built.** `ic-orders:change`, the reads of `ic_order_link` and the filter `ic_transaction_id` of the order reads.
 
 ### 13.2az `ic-reconciliations:query` (F-IMPL-81, 2026-11-26)
 
@@ -1356,7 +1447,7 @@ PROPOSED, written down so that spec and code agree. It builds on 13.2ax and 06, 
 2. **Mirrors.** A mirror keeps the document type of its original and carries its `ic_transaction_id` and counterpart, so the pair and its mirrors are four documents under one id; the line marker is copied. The documents use the keys `<key>#1` and `<key>#2`, the command log has the base key. Replays answer with the mirrors; the replay of `intercompany-documents:post` looks only at documents that are not mirrors.
 3. **Refusals.** A reversed pair is `REVERSAL.ALREADY_REVERSED`, an unknown id `REVERSAL.NOT_FOUND`, a closed period in either company a `PERIOD.*` code, a cleared open item `REVERSAL.HAS_CLEARED_LINES`; any refusal leaves both sides posted (tested with a hard-closed period).
 4. **Change of the reverser.** `DocumentReverser.ReverseCoreAsync` runs the reversal in a transaction of the caller (no log row, no commit); the mirror of any document copies `ic_transaction_id` and the header counterpart of its original (null for the documents that are not IC documents). The role is the clearing role when either original has open items.
-5. **Not built.** The reversal of order-built IC pairs (`ic-deliveries:reverse`, `ic-invoices:reverse`), the check that both periods are open before any lock (the first refusal ends the command), `AUTH.COMPANY_NOT_ALLOWED`.
+5. **Not built.** The reversal of order-built IC pairs (both are built, 13.2cv and 13.2cw), the check that both periods are open before any lock (the first refusal ends the command), `AUTH.COMPANY_NOT_ALLOWED`.
 
 ### 13.2ax Intercompany documents (F-IMPL-79, 2026-11-25)
 

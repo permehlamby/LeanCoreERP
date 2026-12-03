@@ -102,7 +102,7 @@ public sealed partial class FulfilmentCommands
     }
 
     private async Task<CommandResult<FulfilmentResult>> ReverseCoreAsync(
-        TenantTransaction tx, Kind kind, string commandName, Guid tenantId, CommandContext ctx, ReverseFulfilmentRequest req, byte[] fingerprint, CancellationToken ct)
+        TenantTransaction tx, Kind kind, string commandName, Guid tenantId, CommandContext ctx, ReverseFulfilmentRequest req, byte[] fingerprint, CancellationToken ct, bool owned = true)
     {
         Guid companyId = req.CompanyId, originalId = req.DocumentId;
         bool sales = kind.Order.Kind == "SALES";
@@ -314,14 +314,22 @@ public sealed partial class FulfilmentCommands
             await cmd.ExecuteNonQueryAsync(ct);
         }
         await ClearingPoster.MoveHeadAsync(tx, tenantId, companyId, FulfilmentHash2.ChainType, "", chainSeq, rowHash, FulfilmentHash2.Version, ct);
-        Guid logId = await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, commandName, fingerprint, kind.Entity, documentId, ct);
+        Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, commandName, fingerprint, kind.Entity, documentId, ct) : Guid.Empty;
         await CommandSupport.WriteOutboxAsync(tx, tenantId, companyId, ctx, kind.Event.Replace(".posted", ".reversed", StringComparison.Ordinal), kind.Entity, $"{companyId:D}/{originalId:D}", "REVERSED", at, isAudit: true,
             JsonSerializer.Serialize(new Dictionary<string, object?> { ["chain_type"] = "FULFILMENT", ["scope"] = "", ["chain_seq"] = chainSeq, ["row_hash"] = Canonical.FormatHex32(rowHash) }),
             JsonSerializer.Serialize(new Dictionary<string, object?> { ["number"] = number, ["partner_id"] = party, ["lines"] = lineRows.Count, ["stock_document_id"] = mirrorStockId, ["reversal_of_id"] = originalId }), ct);
 
         FulfilmentResult result = await LoadAsync(tx, kind, tenantId, companyId, documentId, ct);
         result = result with { JournalDocumentId = journalId };
-        await tx.CommitAsync(ct);   // the deferred checks: the chains, the movement and line counts, the journal, the outbox position
+        if (owned) await tx.CommitAsync(ct);   // the deferred checks: the chains, the movement and line counts, the journal, the outbox position
         return CommandResult<FulfilmentResult>.Ok(result, logId);
     }
+
+    /// <summary>One side of the reversal of an intercompany delivery (11, 6.7, F-IMPL-144): in the open transaction of the pair command, no log row and no commit.</summary>
+    internal Task<CommandResult<FulfilmentResult>> ReverseSideAsync(TenantTransaction tx, bool sales, Guid tenantId, CommandContext ctx, ReverseFulfilmentRequest req, byte[] fingerprint, CancellationToken ct) =>
+        ReverseCoreAsync(tx, sales ? Delivery : Receipt, sales ? "sales-deliveries:reverse" : "purchase-receipts:reverse", tenantId, ctx, req, fingerprint, ct, owned: false);
+
+    /// <summary>A posted delivery or receipt as a result, for the replay of a pair command.</summary>
+    internal static Task<FulfilmentResult> LoadSideAsync(TenantTransaction tx, bool sales, Guid tenantId, Guid companyId, Guid id, CancellationToken ct) =>
+        LoadAsync(tx, sales ? Delivery : Receipt, tenantId, companyId, id, ct);
 }

@@ -73,6 +73,16 @@ public sealed class OrderReads(NpgsqlDataSource source)
             Guid? partner = Parse(json).TryGetProperty(kind.PartyColumn, out JsonElement pe) && Guid.TryParse(pe.GetString(), out Guid pid) ? pid : null;
             await ReadAccessLog.WriteAsync(tx, tenantId, ctx, kind.Resource + ":get", ReadAccessLog.OrderAddress, companyId, partner, null, null, null, ct);
         }
+        // 6.7: the pair of an intercompany order: the link row and the deliveries posted over it (a reversal is a row of its own)
+        JsonElement? icPair = null;
+        if (include.Contains("ic_pair") && Parse(json).TryGetProperty("ic_transaction_id", out JsonElement icProp) && icProp.ValueKind == JsonValueKind.String)
+        {
+            await using var cmd = tx.Command(
+                "select (to_jsonb(l) - 'tenant_id' || jsonb_build_object('deliveries', coalesce((select jsonb_agg((to_jsonb(d) - 'tenant_id') order by d.created_at, d.ic_delivery_id) from core.ic_delivery_link d where d.tenant_id = l.tenant_id and d.ic_transaction_id = l.ic_transaction_id), '[]'::jsonb)))::text " +
+                "from core.ic_order_link l where l.tenant_id = @t and l.ic_transaction_id = @i");
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("i", Guid.Parse(icProp.GetString()!));
+            if (await cmd.ExecuteScalarAsync(ct) is string pair) icPair = Parse(pair);
+        }
         JsonElement header = Parse(json);
         if (include.Contains("extensions"))
         {
@@ -87,7 +97,7 @@ public sealed class OrderReads(NpgsqlDataSource source)
             await tx.CommitAsync(ct);
         }
         if (addresses is not null && !include.Contains("extensions")) await tx.CommitAsync(ct);
-        return CommandResult<OrderDetail>.Ok(new OrderDetail(header, lines, events, changes, progress, addresses), Guid.Empty);
+        return CommandResult<OrderDetail>.Ok(new OrderDetail(header, lines, events, changes, progress, addresses, icPair), Guid.Empty);
     }
 
     public async Task<CommandResult<OrderList>> ListAsync(OrderKind kind, Guid tenantId, CommandContext ctx, ListOrdersRequest req, CancellationToken ct = default)
@@ -107,7 +117,7 @@ public sealed class OrderReads(NpgsqlDataSource source)
         var items = new List<JsonElement>();
         await using (var cmd = tx.Command(
             $"select (to_jsonb(h) - 'tenant_id')::text from core.{kind.HeaderTable} h where tenant_id = @t{ext.Sql} and (@p::uuid is null or {kind.PartyColumn} = @p) and (@s::text is null or lifecycle_status = @s) " +
-            "and (@from::date is null or order_date >= @from) and (@to::date is null or order_date <= @to) and (@ref::text is null or source_document_ref = @ref) " +
+            "and (@from::date is null or order_date >= @from) and (@to::date is null or order_date <= @to) and (@ref::text is null or source_document_ref = @ref) and (@ic::uuid is null or ic_transaction_id = @ic) " +
             "order by order_date, order_number offset @o limit @n"))
         {
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("o", offset); cmd.Parameters.AddWithValue("n", limit + 1); ext.Bind(cmd);
@@ -116,6 +126,7 @@ public sealed class OrderReads(NpgsqlDataSource source)
             cmd.Parameters.Add(new NpgsqlParameter("from", NpgsqlDbType.Date) { Value = (object?)req.DateFrom ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("to", NpgsqlDbType.Date) { Value = (object?)req.DateTo ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("ref", NpgsqlDbType.Text) { Value = (object?)req.SourceDocumentRef ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter("ic", NpgsqlDbType.Uuid) { Value = (object?)req.IcTransactionId ?? DBNull.Value });
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct)) items.Add(Parse(r.GetString(0)));
         }

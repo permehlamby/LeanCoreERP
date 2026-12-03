@@ -9,14 +9,14 @@ namespace FinanceCore.Data.Tests;
 [Collection("db")]
 public class IcInvoiceTests
 {
-    private static string Describe<T>(CommandResult<T> r) => r.Status + ": " + string.Join(", ", r.Errors.Select(e => $"{e.Code} {e.Path}"));
+    internal static string Describe<T>(CommandResult<T> r) => r.Status + ": " + string.Join(", ", r.Errors.Select(e => $"{e.Code} {e.Path}"));
     private static string[] Codes<T>(CommandResult<T> r) => r.Errors.Select(e => e.Code).ToArray();
-    private static Dictionary<string, object?> D(params (string, object?)[] f) => f.ToDictionary(x => x.Item1, x => x.Item2);
+    internal static Dictionary<string, object?> D(params (string, object?)[] f) => f.ToDictionary(x => x.Item1, x => x.Item2);
 
-    private sealed record Setup(
+    internal sealed record Setup(
         TestTenant T, Guid Seller, Guid Buyer, Guid Customer, Guid Supplier, Guid Service, Guid Receivable, Guid Revenue, Guid Payable, Guid Expense, Guid IcPair);
 
-    private static async Task<Guid> MasterAsync(TestTenant t, string resource, string key, Dictionary<string, object?> fields)
+    internal static async Task<Guid> MasterAsync(TestTenant t, string resource, string key, Dictionary<string, object?> fields)
     {
         var r = await new InventoryMasterCommands(t.App).CreateAsync(resource, t.TenantId, t.Context(key, "write.config"), new CreateInventoryMasterRequest(fields));
         Assert.True(r.Status == CommandStatus.Ok, resource + " " + Describe(r));
@@ -33,7 +33,7 @@ public class IcInvoiceTests
     }
 
     /// <summary>Two active DKK companies of one group (the seller is the company of the test tenant), the accounts and determinations of an AR and an AP invoice, a service item, the IC partners and an IC order pair of one service line (10 hours at 100, policy ORDERED).</summary>
-    private static async Task<Setup> SetupAsync()
+    internal static async Task<Setup> SetupAsync()
     {
         var t = await TestTenant.CreateReadyAsync();
         Guid buyer = Guid.NewGuid(), ledger2 = Guid.NewGuid(), receivable = Guid.NewGuid(), revenue = Guid.NewGuid(), payable = Guid.NewGuid(), expense = Guid.NewGuid();
@@ -170,5 +170,147 @@ public class IcInvoiceTests
         Assert.Equal(0L, await s.T.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t"));
         Assert.Equal(0L, await s.T.ScalarAsync<long>("select count(*) from core.sales_invoice where tenant_id = @t"));
         Assert.Equal(0L, await s.T.ScalarAsync<long>("select count(*) from core.command_log where tenant_id = @t and command_name = 'ic-invoices:create'"));
+    }
+
+    [Fact]
+    public async Task APairIsReversedInOneTransactionTheQuantitiesAreFreeAgainAndItIsOnceOnly()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var cmds = new IcInvoiceCommands(t.App);
+        var post = await cmds.CreateAsync(t.TenantId, Ctx(s, "icr1"), Request(s));
+        Assert.True(post.Status == CommandStatus.Ok, Describe(post));
+        var req = new ReverseIcInvoiceRequest(s.IcPair, post.Value!.SalesInvoice.SalesInvoiceId, "CORRECTION");
+        var rev = await cmds.ReverseAsync(t.TenantId, Ctx(s, "icr2"), req);
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
+
+        // both mirrors carry the id and the marker, the ledgers net to zero, the open items are cleared by the automatic clearing
+        Assert.Equal(2L, await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t and ic_transaction_id = @i and reversal_of_document_id is not null", ("i", s.IcPair)));
+        Assert.Equal(0m, await SumAsync(s, s.Seller, post.Value.SalesInvoice.JournalDocumentId, s.Receivable) + await SumAsync(s, s.Seller, rev.Value!.SalesInvoice.JournalDocumentId, s.Receivable));
+        Assert.Equal(0m, await SumAsync(s, s.Buyer, post.Value.PurchaseInvoice.JournalDocumentId, s.Payable) + await SumAsync(s, s.Buyer, rev.Value.PurchaseInvoice.JournalDocumentId, s.Payable));
+        Assert.Equal(4L, await t.ScalarAsync<long>("select count(*) from core.journal_line where tenant_id = @t and ic_counterpart_company_id is not null and document_id in (@a, @b)", ("a", rev.Value.SalesInvoice.JournalDocumentId), ("b", rev.Value.PurchaseInvoice.JournalDocumentId)));
+        Assert.Equal(0m, await t.ScalarAsync<decimal>("select coalesce(sum(base_quantity), 0) from core.sales_invoice_line where tenant_id = @t and company_id = @c", ("c", s.Seller)));
+        Assert.Equal(0m, await t.ScalarAsync<decimal>("select coalesce(sum(base_quantity), 0) from core.purchase_invoice_line where tenant_id = @t and company_id = @b", ("b", s.Buyer)));
+
+        // a replay returns the same pair, the pair is reversed once, an unknown invoice is not found
+        var replay = await cmds.ReverseAsync(t.TenantId, Ctx(s, "icr2"), req);
+        Assert.True(replay.IdempotentReplay);
+        Assert.Equal(rev.Value.SalesInvoice.ReversalInvoiceId, replay.Value!.SalesInvoice.ReversalInvoiceId);
+        Assert.Equal(rev.Value.PurchaseInvoice.JournalDocumentId, replay.Value.PurchaseInvoice.JournalDocumentId);
+        Assert.Contains("REVERSAL.ALREADY_REVERSED", Codes(await cmds.ReverseAsync(t.TenantId, Ctx(s, "icr3"), req)));
+        Assert.Equal(["REVERSAL.NOT_FOUND"], Codes(await cmds.ReverseAsync(t.TenantId, Ctx(s, "icr4"), req with { SalesInvoiceId = Guid.NewGuid() })));
+        Assert.Equal(["REVERSAL.REASON_REQUIRED"], Codes(await cmds.ReverseAsync(t.TenantId, Ctx(s, "icr5"), req with { ReasonCode = "" })));
+        Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(await cmds.ReverseAsync(t.TenantId, t.Context("icr6", "sales.invoice"), req)));
+
+        // the whole 10 hours can be invoiced again, and the chains and the reconciliation hold
+        var again = await cmds.CreateAsync(t.TenantId, Ctx(s, "icr7"), Request(s, 10m) with { SupplierInvoiceNumber = "SUP-9" });
+        Assert.True(again.Status == CommandStatus.Ok, Describe(again));
+        foreach (Guid company in new[] { s.Seller, s.Buyer })
+        {
+            Guid ledger = Guid.Parse(await t.ScalarAsync<string>("select ledger_id::text from core.ledger where tenant_id = @t and company_id = @co", ("co", company)));
+            var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + company, ChainVerification.Permission), new(company, "LEDGER", ledger.ToString("D")));
+            Assert.True(verify.Value!.Ok, Describe(verify));
+        }
+        var rec = await new IcReconciliationReads(t.App).QueryAsync(t.TenantId, t.Context("rec", "read.ledger", IcReconciliationRules.CrossCompanyPermission), new(new DateOnly(2026, 6, 30), CompanyIds: [s.Seller, s.Buyer]));
+        Assert.All(rec.Value!.Pairs!, p => Assert.Equal(0m, p.DifferenceGc));
+    }
+
+    [Fact]
+    public async Task AClosedPeriodOfOneSideRejectsTheReversalOfTheWholePair()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var cmds = new IcInvoiceCommands(t.App);
+        var post = await cmds.CreateAsync(t.TenantId, Ctx(s, "icx1"), Request(s));
+        Assert.True(post.Status == CommandStatus.Ok, Describe(post));
+        long docs = await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t");
+        var closed = await cmds.ReverseAsync(t.TenantId, Ctx(s, "icx2"), new(s.IcPair, post.Value!.SalesInvoice.SalesInvoiceId, "CORRECTION", new DateOnly(2026, 4, 1)) );
+        Assert.True(closed.Status == CommandStatus.Ok, Describe(closed));   // an open period in April: the reversal date is free
+        Assert.Equal(docs + 2, await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t"));
+        await t.SetPeriodStatusAsync(3, "HARD_CLOSED");
+        var post2 = await cmds.CreateAsync(t.TenantId, Ctx(s, "icx3"), Request(s, 4m) with { InvoiceDate = new DateOnly(2026, 4, 2), SupplierInvoiceNumber = "SUP-2" });
+        Assert.True(post2.Status == CommandStatus.Ok, Describe(post2));
+        long before = await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t");
+        var rejected = await cmds.ReverseAsync(t.TenantId, Ctx(s, "icx4"), new(s.IcPair, post2.Value!.SalesInvoice.SalesInvoiceId, "CORRECTION", new DateOnly(2026, 3, 5)));
+        Assert.Equal(CommandStatus.Rejected, rejected.Status);
+        Assert.Equal(before, await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t"));
+        Assert.Equal(0L, await t.ScalarAsync<long>("select count(*) from core.command_log where tenant_id = @t and idempotency_key = 'icx4'"));
+    }
+
+    [Fact]
+    public async Task APairInAForeignCurrencyIsInvoicedAtTheRateOfEachSideAndReconciles()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await t.ExecuteAsync("insert into core.exchange_rate (tenant_id, rate_type, from_currency, to_currency, valid_from, rate) select @t, 'SPOT', v.f, v.tt, d::date, v.r from (values ('USD', 'DKK', 7.0000000000), ('USD', 'EUR', 0.9000000000), ('DKK', 'EUR', 0.1340000000)) v(f, tt, r), generate_series(timestamp '2026-03-01', timestamp '2026-03-31', interval '1 day') d on conflict do nothing");
+        var order = await new IcOrderCommands(t.App).CreateAsync(t.TenantId, t.Context("icfx", IcOrderRules.Permission), new CreateIcOrderRequest(
+            s.Seller, s.Buyer, new DateOnly(2026, 3, 10), "USD", s.Customer, s.Supplier,
+            [D(("line_ref", "L1"), ("item_id", s.Service), ("quantity", 10m), ("unit_code", "HUR"), ("unit_price", 100m), ("fulfilment_type", "SERVICE"), ("invoice_policy", "ORDERED"), ("destination_country", "DK"), ("origin_country", "DK"))],
+            ShipFromCountry: "DK"));
+        Assert.True(order.Status == CommandStatus.Ok, Describe(order));
+        var cmds = new IcInvoiceCommands(t.App);
+        var r = await cmds.CreateAsync(t.TenantId, Ctx(s, "icfx1"), new(order.Value!.IcTransactionId, new DateOnly(2026, 3, 20), [new IcInvoiceLineInput("L1", 1, 6m)]));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        // 600 USD at 7.0 in both companies
+        Assert.Equal(4200m, await SumAsync(s, s.Seller, r.Value!.SalesInvoice.JournalDocumentId, s.Receivable));
+        Assert.Equal(-4200m, await SumAsync(s, s.Buyer, r.Value.PurchaseInvoice.JournalDocumentId, s.Payable));
+        var rec = await new IcReconciliationReads(t.App).QueryAsync(t.TenantId, t.Context("recfx", "read.ledger", IcReconciliationRules.CrossCompanyPermission), new(new DateOnly(2026, 6, 30), CompanyIds: [s.Seller, s.Buyer]));
+        Assert.All(rec.Value!.Pairs!, p => Assert.Equal(0m, p.DifferenceGc));
+        var rev = await cmds.ReverseAsync(t.TenantId, Ctx(s, "icfx2"), new(order.Value.IcTransactionId, r.Value.SalesInvoice.SalesInvoiceId, "CORRECTION"));
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
+    }
+
+    /// <summary>Tax in both companies: a registration, a VAT account and a code of 25 % (output for the seller, input for the buyer), a rule for destination DK; the revenue and expense accounts take a tax code.</summary>
+    private static async Task<(Guid SellerCode, Guid BuyerCode)> TaxSetupAsync(Setup s)
+    {
+        var t = s.T;
+        var tax = new TaxCommands(t.App);
+        async Task<Guid> Side(Guid company, string type, string account, string name, string key)
+        {
+            Guid vat = Guid.NewGuid();
+            await t.ExecuteAsync("insert into core.gl_account (tenant_id, company_id, account_id, account_no, name, account_type, tax_code_rule) values (@t, @co, @a, @no, @nm, @ty, 'FORBIDDEN')",
+                ("co", company), ("a", vat), ("no", account), ("nm", name), ("ty", type == "OUTPUT" ? "LIABILITY" : "ASSET"));
+            var reg = await tax.CreateRegistrationAsync(t.TenantId, t.Context("reg" + key, "write.config"), new(D(("company_id", company), ("country_code", "DK"), ("vat_id", "DK1234567" + key), ("scheme", "STANDARD"),
+                ("filing_frequency", "QUARTERLY"), ("correction_method", "ADJUST_NEXT"), ("return_currency", "DKK"), ("valid_from", "2026-01-01"))));
+            Assert.True(reg.Status == CommandStatus.Ok, Describe(reg));
+            var c = await tax.CreateCodeAsync(t.TenantId, t.Context("code" + key, "write.config"), new(D(("company_id", company), ("code", "V25"), ("description", "V25"), ("tax_type", type), ("vat_registration_id", reg.Value!.EntityId))));
+            Assert.True(c.Status == CommandStatus.Ok, Describe(c));
+            var v = await tax.CreateVersionAsync(t.TenantId, t.Context("ver" + key, "write.config"), new(c.Value!.EntityId, D(("valid_from", "2026-01-01"), ("vat_account_id", vat), ("rate", 25m)), []));
+            Assert.True(v.Status == CommandStatus.Ok, Describe(v));
+            var rule = await new TaxDeterminationCommands(t.App).CreateRuleAsync(t.TenantId, t.Context("rule" + key, "write.config"), new(company, D(("valid_from", "2026-01-01"), ("priority", 10), ("tax_code_id", c.Value.EntityId), ("destination_country", "DK")), []));
+            Assert.True(rule.Status == CommandStatus.Ok, Describe(rule));
+            return c.Value.EntityId;
+        }
+        Guid sellerCode = await Side(s.Seller, "OUTPUT", "2700", "VAT payable", "1"), buyerCode = await Side(s.Buyer, "INPUT", "2710", "VAT receivable", "2");
+        await t.ExecuteAsync("update core.gl_account set tax_code_rule = 'MANDATORY' where tenant_id = @t and account_id in (@rev, @ex)", ("rev", s.Revenue), ("ex", s.Expense));
+        return (sellerCode, buyerCode);
+    }
+
+    [Fact]
+    public async Task TaxBetweenTheCompaniesIsTheSellersOutputTaxAndTheBuyersInputTaxAndAnUnequalPairIsRejected()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var (_, buyerCode) = await TaxSetupAsync(s);
+        var cmds = new IcInvoiceCommands(t.App);
+        var date = new DateOnly(2026, 3, 20);
+
+        // the buyer states 100 against 150 (25 % of 600): the buyer's own tax check rejects it, and with it the pair
+        var bad = await cmds.CreateAsync(t.TenantId, Ctx(s, "ict1"), new(s.IcPair, date, [new IcInvoiceLineInput("L1", 1, 6m, buyerCode, 100m)]));
+        Assert.Equal(["TAX.AMOUNT_OUT_OF_TOLERANCE"], Codes(bad));
+        Assert.StartsWith("purchase_invoice", bad.Errors[0].Path);
+        Assert.Equal(0L, await t.ScalarAsync<long>("select count(*) from core.journal_document where tenant_id = @t and ic_transaction_id = @i", ("i", s.IcPair)));
+        // the code and the amount are stated together
+        Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await cmds.CreateAsync(t.TenantId, Ctx(s, "ict2"), new(s.IcPair, date, [new IcInvoiceLineInput("L1", 1, 6m, buyerCode, null)]))));
+
+        var ok = await cmds.CreateAsync(t.TenantId, Ctx(s, "ict3"), new(s.IcPair, date, [new IcInvoiceLineInput("L1", 1, 6m, buyerCode, 150m)]));
+        Assert.True(ok.Status == CommandStatus.Ok, Describe(ok));
+        Assert.Equal((150m, 750m), (ok.Value!.SalesInvoice.TaxAmount, ok.Value.SalesInvoice.GrossAmount));
+        Assert.Equal((150m, 750m), (ok.Value.PurchaseInvoice.TaxAmount, ok.Value.PurchaseInvoice.GrossAmount));
+        Assert.Equal(2L, await t.ScalarAsync<long>("select count(*) from core.journal_line_tax where tenant_id = @t and document_id in (@a, @b)", ("a", ok.Value.SalesInvoice.JournalDocumentId), ("b", ok.Value.PurchaseInvoice.JournalDocumentId)));
+
+        // the pair is reversed with its tax
+        var rev = await cmds.ReverseAsync(t.TenantId, Ctx(s, "ict4"), new(s.IcPair, ok.Value.SalesInvoice.SalesInvoiceId, "CORRECTION"));
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
     }
 }

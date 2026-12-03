@@ -122,15 +122,15 @@ public sealed record GetOrderRequest(Guid Id, IReadOnlyList<string>? Include = n
 
 public sealed record ListOrdersRequest(
     Guid? PartnerId = null, string? LifecycleStatus = null, DateOnly? DateFrom = null, DateOnly? DateTo = null, string? SourceDocumentRef = null, int? Limit = null, string? Cursor = null,
-    IReadOnlyList<string>? Include = null, IReadOnlyList<Feed.ExtensionFilter>? Ext = null);
+    IReadOnlyList<string>? Include = null, IReadOnlyList<Feed.ExtensionFilter>? Ext = null, Guid? IcTransactionId = null);
 
-public sealed record OrderDetail(System.Text.Json.JsonElement Order, System.Text.Json.JsonElement? Lines, System.Text.Json.JsonElement? Events, System.Text.Json.JsonElement? Changes, System.Text.Json.JsonElement? Progress = null, System.Text.Json.JsonElement? Addresses = null);
+public sealed record OrderDetail(System.Text.Json.JsonElement Order, System.Text.Json.JsonElement? Lines, System.Text.Json.JsonElement? Events, System.Text.Json.JsonElement? Changes, System.Text.Json.JsonElement? Progress = null, System.Text.Json.JsonElement? Addresses = null, System.Text.Json.JsonElement? IcPair = null);
 
 public sealed record OrderList(IReadOnlyList<System.Text.Json.JsonElement> Items, ReadPage Page);
 
 public static class OrderRules
 {
-    public static readonly IReadOnlyList<string> Includes = ["lines", "events", "changes", "progress", "extensions", "addresses"];
+    public static readonly IReadOnlyList<string> Includes = ["lines", "events", "changes", "progress", "extensions", "addresses", "ic_pair"];
 
     /// <summary>The address roles of an order (11, 4.7): a sales order has a ship-to and a bill-to address, a purchase order the ship-from address of the supplier.</summary>
     public static IReadOnlyList<string> AddressRoles(string kind) => kind == "SALES" ? ["SHIP_TO", "BILL_TO"] : ["SHIP_FROM"];

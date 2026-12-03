@@ -23,6 +23,11 @@ public sealed class OrderModule : ICommandModule
             catalog.Add<ListOrdersRequest, OrderList>(r + ":list", OrderKind.ReadPermission, (sp, t, c, req, ct) => sp.GetRequiredService<OrderReads>().ListAsync(k, t, c, req, ct));
         }
         catalog.Add<CreateIcOrderRequest, IcOrderResult>("ic-orders:create", IcOrderRules.Permission, (sp, t, c, req, ct) => sp.GetRequiredService<IcOrderCommands>().CreateAsync(t, c, req, ct));
+        catalog.Add<ChangeIcOrderRequest, IcOrderResult>("ic-orders:change", IcOrderRules.Permission, (sp, t, c, req, ct) => sp.GetRequiredService<IcOrderCommands>().ChangeAsync(t, c, req, ct));
+        catalog.Add<AddIcOrderLineRequest, IcOrderResult>("ic-orders:add-line", IcOrderRules.Permission, (sp, t, c, req, ct) => sp.GetRequiredService<IcOrderCommands>().AddLineAsync(t, c, req, ct));
+        catalog.Add<ChangeIcOrderLineDatesRequest, IcOrderResult>("ic-orders:change-line-dates", IcOrderRules.Permission, (sp, t, c, req, ct) => sp.GetRequiredService<IcOrderCommands>().ChangeLineDatesAsync(t, c, req, ct));
+        catalog.Add<CancelIcOrderRequest, IcOrderResult>("ic-orders:cancel", IcOrderRules.Permission, (sp, t, c, req, ct) => sp.GetRequiredService<IcOrderCommands>().CancelAsync(t, c, req, ct));
+        catalog.Add<CloseIcOrderLineRequest, IcOrderResult>("ic-orders:close-line", IcOrderRules.Permission, (sp, t, c, req, ct) => sp.GetRequiredService<IcOrderCommands>().CloseLineAsync(t, c, req, ct));
         catalog.Add<CreateOrderSettingVersionRequest, OrderSettingVersionResult>("company-order-settings:create-version", OrderSettingCommands.Permission,
             (sp, t, c, req, ct) => sp.GetRequiredService<OrderSettingCommands>().CreateVersionAsync(t, c, req, ct));
     }

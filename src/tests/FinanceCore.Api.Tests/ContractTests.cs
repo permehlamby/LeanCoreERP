@@ -112,7 +112,10 @@ public class ContractTests
         Assert.Equal("read.ledger", catalog.Find("invoice-issue-records:list")?.Permission);
         Assert.Equal("read.orders", catalog.Find("einvoice-datasets:get")?.Permission);
         Assert.Equal("ic.invoice", catalog.Find("ic-invoices:create")?.Permission);
-        Assert.Equal(14, catalog.All.Count);
+        Assert.Equal("ic.deliver", catalog.Find("ic-deliveries:post")?.Permission);
+        Assert.Equal("ic.deliver", catalog.Find("ic-deliveries:reverse")?.Permission);
+        Assert.Equal("ic.invoice", catalog.Find("ic-invoices:reverse")?.Permission);
+        Assert.Equal(17, catalog.All.Count);
     }
 
     [Fact]
@@ -139,7 +142,10 @@ public class ContractTests
         }
         Assert.Equal("write.config", catalog.Find("company-order-settings:create-version")?.Permission);
         Assert.Equal("ic.order", catalog.Find("ic-orders:create")?.Permission);
-        Assert.Equal(2 * 8 + 2, catalog.All.Count);
+        Assert.Equal("ic.order", catalog.Find("ic-orders:change")?.Permission);
+        Assert.Equal("ic.order", catalog.Find("ic-orders:cancel")?.Permission);
+        Assert.Equal("ic.order", catalog.Find("ic-orders:close-line")?.Permission);
+        Assert.Equal(2 * 8 + 7, catalog.All.Count);
     }
 
     [Fact]

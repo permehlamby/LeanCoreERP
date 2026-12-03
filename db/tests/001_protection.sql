@@ -1089,7 +1089,8 @@ select pg_temp.expect_error('ic link: the configuration role cannot write a link
 select pg_temp.expect_error('ic link: the orders of a link must exist',
     $t$set local role cmd_order; insert into core.ic_order_link (tenant_id, ic_transaction_id, sales_company_id, sales_order_id, purchase_company_id, purchase_order_id, created_by, correlation_id, idempotency_key)
        values ('11111111-1111-4111-8111-111111111111', gen_random_uuid(), '22222222-2222-4222-8222-222222222201', gen_random_uuid(), '22222222-2222-4222-8222-222222222202', gen_random_uuid(), 't', 'c', 'link-3')$t$, '%foreign key%');
-select pg_temp.expect_error('ic link: truncate is rejected', $t$truncate core.ic_order_link$t$, '%no hard delete%');
+select pg_temp.expect_error('ic link: truncate is rejected', $t$truncate core.ic_order_link cascade$t$, '%no hard delete%');
+select pg_temp.expect_error('ic delivery link: truncate is rejected', $t$truncate core.ic_delivery_link$t$, '%no hard delete%');
 select pg_temp.expect_count('ic link: the update and the delete guards exist',
     $t$select count(*) from pg_trigger where tgrelid = 'core.ic_order_link'::regclass and not tgisinternal and tgname in ('ic_order_link_append_only', 'ic_order_link_no_delete')$t$, 2);
 

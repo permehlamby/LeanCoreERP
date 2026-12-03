@@ -46,6 +46,7 @@ builder.Services.AddSingleton(sp => new IntercompanyCommands(sp.GetRequiredServi
 builder.Services.AddSingleton(sp => new InvoiceIssueCommands(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new InvoiceIssueReads(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new EinvoiceReads(sp.GetRequiredService<NpgsqlDataSource>()));
+builder.Services.AddSingleton(sp => new IcDeliveryCommands(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new SalesCreditNoteCommands(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new PurchaseInvoiceCommands(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new OrderCommands(sp.GetRequiredService<NpgsqlDataSource>()));
