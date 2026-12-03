@@ -384,15 +384,26 @@ int valueScale = lcScale;            if (fxCurrency is not null)                
                 // a receipt line that an earlier invoice covers is split: the covered units at the invoice value (source INVOICE), the rest at the order price (11, 7.1, 10, 5.6.1)
                 decimal coveredBase = pieces.Sum(x => x.Qty), coveredValue = pieces.Sum(x => x.Value), coveredTc = pieces.Sum(x => x.Tc), factor = w.BaseQuantity / w.Input.Quantity;
                 decimal coveredQty = coveredBase / factor, restQty = w.Input.Quantity - coveredQty;
+                string splitUnit = w.Input.UnitCode;
                 if (Math.Round(coveredQty, 6) != coveredQty || coveredQty * factor != coveredBase || Math.Round(restQty, 6) != restQty)
-                    throw new CoverRejection(Error("LIMIT.RECEIPT_SPLIT_UNIT_NOT_BUILT", "P4", $"/lines/{w.Index}/quantity", ("unit_code", w.Input.UnitCode)));
-                stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, coveredQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency, Tracking: w.Input.Tracking));
+                {
+                    // the covered quantity is not a whole number of the unit of the line: the two lines of the split are in the base unit of the item (the receipt line keeps its own unit)
+                    await using (var unitCmd = tx.Command("select base_unit from core.item where tenant_id = @t and item_id = @i"))
+                    {
+                        unitCmd.Parameters.AddWithValue("t", tenantId); unitCmd.Parameters.AddWithValue("i", w.ItemId);
+                        splitUnit = ((string)(await unitCmd.ExecuteScalarAsync(ct))!).Trim();
+                    }
+                    coveredQty = coveredBase; restQty = w.BaseQuantity - coveredBase;
+                    if (Math.Round(coveredQty, 6) != coveredQty || Math.Round(restQty, 6) != restQty)
+                        throw new CoverRejection(Error("LIMIT.RECEIPT_SPLIT_UNIT_NOT_BUILT", "P4", $"/lines/{w.Index}/quantity", ("unit_code", w.Input.UnitCode)));
+                }
+                stockInputs.Add(new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse!.Value, coveredQty, splitUnit, w.Input.LocationId, Currency: fxCurrency, Tracking: w.Input.Tracking));
                 requestWork.Add(w.Index); values[first] = fxCurrency is null ? coveredValue : coveredTc; sources[first] = "INVOICE";
                 if (fxCurrency is not null) valuesLc[first] = coveredValue;
                 int count = 1;
                 if (restQty > 0m)
                 {
-                    stockInputs.Add(new StockLineInput(w.Input.LineRef + "#R", w.ItemId, w.Warehouse!.Value, restQty, w.Input.UnitCode, w.Input.LocationId, Currency: fxCurrency, Tracking: w.Input.Tracking));
+                    stockInputs.Add(new StockLineInput(w.Input.LineRef + "#R", w.ItemId, w.Warehouse!.Value, restQty, splitUnit, w.Input.LocationId, Currency: fxCurrency, Tracking: w.Input.Tracking));
                     requestWork.Add(w.Index);
                     values[first + 1] = FulfilmentRules.ReceiptValue(orderedNet, orderedBase, w.BaseQuantity - coveredBase, valueScale);
                     count = 2;

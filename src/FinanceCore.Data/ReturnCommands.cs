@@ -165,7 +165,8 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
             In l = lines[i];
             string p = $"/lines/{i}";
             Source s = sources[(l.SourceId, l.SourceLineNo)];
-            if (l.Disposition is not (null or "AVAILABLE")) { errors.Add(Error("LIMIT.RETURN_DISPOSITION_NOT_BUILT", "P2", p + "/disposition", ("disposition", l.Disposition))); continue; }
+            // 11, 5.4: a sales return takes the goods back as AVAILABLE, QUARANTINE or BLOCKED stock; SCRAP (no stock) and a disposition on a purchase return (the goods leave) are not built
+            if (l.Disposition is not (null or "AVAILABLE") && !(kind.Sales && l.Disposition is "QUARANTINE" or "BLOCKED")) { errors.Add(Error("LIMIT.RETURN_DISPOSITION_NOT_BUILT", "P2", p + "/disposition", ("disposition", l.Disposition))); continue; }
             string baseUnit = ""; int scale = 0;
             await using (var cmd = tx.Command("select base_unit, quantity_scale from core.item where tenant_id = @t and item_id = @i"))
             {
@@ -254,8 +255,8 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
                 {
                     ["tenant_id"] = tenantId, ["company_id"] = companyId, ["document_id"] = documentId, ["line_no"] = lineRows.Count + 1, ["source_document_id"] = w.Input.SourceId,
                     ["source_line_no"] = w.Input.SourceLineNo, ["order_id"] = w.Source.OrderId, ["order_line_no"] = w.Source.OrderLineNo, ["item_id"] = w.ItemId, ["quantity"] = w.Input.Quantity,
-                    ["unit_code"] = w.Input.UnitCode, ["base_quantity"] = w.BaseQuantity, ["reason_code"] = w.Input.ReasonCode, ["disposition"] = "AVAILABLE", ["warehouse_id"] = w.Warehouse,
-                    ["location_id"] = w.Location, ["tracking_id"] = m.TrackingId, ["stock_status"] = "AVAILABLE", ["stock_document_line_no"] = m.LineNo, ["value_lc"] = Math.Abs(m.ValueLc),
+                    ["unit_code"] = w.Input.UnitCode, ["base_quantity"] = w.BaseQuantity, ["reason_code"] = w.Input.ReasonCode, ["disposition"] = w.Input.Disposition ?? "AVAILABLE", ["warehouse_id"] = w.Warehouse,
+                    ["location_id"] = w.Location, ["tracking_id"] = m.TrackingId, ["stock_status"] = w.Input.Disposition ?? "AVAILABLE", ["stock_document_line_no"] = m.LineNo, ["value_lc"] = Math.Abs(m.ValueLc),
                     ["dropship_confirmation_id"] = null
                 });
             }
@@ -272,7 +273,7 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
             return rowHash;
         }
 
-        var stockInputs = work.Select(w => new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse, w.Input.Quantity, w.Input.UnitCode, w.Location, Tracking: w.Source.TrackingNo is { } no ? new StockTracking(no) : null)).ToList();
+        var stockInputs = work.Select(w => new StockLineInput(w.Input.LineRef, w.ItemId, w.Warehouse, w.Input.Quantity, w.Input.UnitCode, w.Location, Tracking: w.Source.TrackingNo is { } no ? new StockTracking(no) : null, StockStatus: w.Input.Disposition)).ToList();
         var stockRequest = new PostStockDocumentRequest(companyId, "RETURN", date, date, stockInputs, null, null, number);
         var refs = work.Select((w, k) => (k, w.Ref)).ToDictionary(x => x.k, x => x.Ref);
         var options = new StockPostOptions(kind.Command, WriteLog: false, Commit: false, BuildNodeAsync, null, kind.Direction, refs);
@@ -297,12 +298,13 @@ public sealed partial class ReturnCommands(NpgsqlDataSource source)
         {
             await using var cmd = tx.Command(
                 $"insert into core.{kind.Line} (tenant_id, company_id, return_id, line_no, {kind.SourceId}, {kind.ReturnSourceLine}, {kind.SourceOrderId}, {kind.SourceOrderLine}, item_id, quantity, unit_code, base_quantity, " +
-                "reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc) values (@t, @c, @id, @n, @sd, @sl, @o, @ol, @i, @q, @u, @bq, @rc, 'AVAILABLE', @w, @l, @tr, 'AVAILABLE', @stl, @v)");
+                "reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc) values (@t, @c, @id, @n, @sd, @sl, @o, @ol, @i, @q, @u, @bq, @rc, @disp, @w, @l, @tr, @st, @stl, @v)");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("id", documentId); cmd.Parameters.AddWithValue("n", row["line_no"]!);
             cmd.Parameters.AddWithValue("sd", row["source_document_id"]!); cmd.Parameters.AddWithValue("sl", row["source_line_no"]!); cmd.Parameters.AddWithValue("o", row["order_id"]!);
             cmd.Parameters.AddWithValue("ol", row["order_line_no"]!); cmd.Parameters.AddWithValue("i", row["item_id"]!); cmd.Parameters.AddWithValue("q", row["quantity"]!);
             cmd.Parameters.AddWithValue("u", row["unit_code"]!); cmd.Parameters.AddWithValue("bq", row["base_quantity"]!); cmd.Parameters.AddWithValue("rc", row["reason_code"]!);
             cmd.Parameters.AddWithValue("stl", row["stock_document_line_no"]!); cmd.Parameters.AddWithValue("v", row["value_lc"]!);
+            cmd.Parameters.AddWithValue("disp", row["disposition"]!); cmd.Parameters.AddWithValue("st", row["stock_status"]!);
             cmd.Parameters.Add(new NpgsqlParameter("w", NpgsqlDbType.Uuid) { Value = row["warehouse_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("l", NpgsqlDbType.Uuid) { Value = row["location_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("tr", NpgsqlDbType.Uuid) { Value = row["tracking_id"] ?? DBNull.Value });

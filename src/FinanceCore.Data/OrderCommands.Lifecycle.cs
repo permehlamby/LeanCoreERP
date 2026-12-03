@@ -361,7 +361,14 @@ public sealed partial class OrderCommands
             {
                 if (sets.Any(x => x.Item1 == "warehouse_id")) await ReleaseLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, "WAREHOUSE_CHANGED", ct);
                 else if (sets.FirstOrDefault(x => x.Item1 == "base_quantity") is { Item1: not null } bq)
-                    await ReduceLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, (decimal)bq.Item3! - await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, ct), ct);
+                {
+                    decimal open = (decimal)bq.Item3! - await FulfilledBaseAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, ct);
+                    await ReduceLineReservationsAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, open, ct);
+                    // F-IMPL-155: a reservation grows with the quantity of its line (best effort, of what is available), also for a line that has none yet
+                    if (open > 0m && existing[lineNo] is { } grown && Str(grown, "fulfilment_type") == "STOCK" && Str(grown, "warehouse_id") is { } growWh
+                        && (await ReadSettingsAsync(tx, tenantId, h.CompanyId, h.OrderDate, ct)).AutoReserve)
+                        await ReserveLineAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, Guid.Parse(Str(grown, "item_id")!), Guid.Parse(growWh), open, ct);
+                }
             }
             foreach (var (field, old, @new) in logs)
             {
@@ -430,10 +437,14 @@ public sealed partial class OrderCommands
         DateTime at = Now();
         await InsertLineAsync(tx, kind, tenantId, h.CompanyId, req.Id, lineNo, line, ct);
         await BumpAsync(tx, kind, tenantId, req.Id, null, ct);
+        // 3.1 (F-IMPL-155): a line added to a sales order is reserved like the lines of the placement when the company setting is on
+        LineReservationResult? reservation = kind.Kind == "SALES" && hc.Settings.AutoReserve && line.Fulfilment == "STOCK" && line.Warehouse is { } lineWarehouse
+            ? await ReserveLineAsync(tx, tenantId, h.CompanyId, ctx, req.Id, lineNo, line.ItemId, lineWarehouse, line.BaseQuantity, ct) : null;
         await AddEventAsync(tx, kind, tenantId, h.CompanyId, req.Id, "LINE_ADDED", lineNo, ctx, null, at, ct);
         Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, h.CompanyId, ctx, kind.Resource + ":add-line", fingerprint, kind.Kind + "_ORDER", req.Id, ct) : Guid.Empty;
         await OutboxAsync(tx, kind, tenantId, h.CompanyId, req.Id, ctx, "order.changed", "LINE_ADDED", at, new() { ["status"] = "LINE_ADDED", ["line_no"] = lineNo }, ct);
         OrderResult result = await ResultAsync(tx, kind, tenantId, req.Id, [$"lines/{lineNo}"], new Dictionary<int, string?> { [lineNo] = line.LineRef }, ct);
+        if (reservation is not null) result = result with { Reservations = [reservation] };
         if (owned) await tx.CommitAsync(ct);
         return CommandResult<OrderResult>.Ok(result, logId);
     }

@@ -9,7 +9,7 @@ namespace FinanceCore.Data;
 /// Reservations in the order flows (11, 3.1, 4.4, 6.2, 6.3; 10, 4.5): best effort reservation at the placement of a sales order when the company setting auto_reserve is on, the consumption by a
 /// delivery (the delivery names the active reservation of its order line on the stock line), release by short-close, cancellation and a change of warehouse, and a reduction when the quantity
 /// of the line falls below what is reserved. A reservation uses the demand ORDER_LINE with the demand_ref `{order id}/{line no}`, whoever created it. Built choices are in 07, 13.2bm.
-/// Not built: the increase of a reservation when the quantity of a line grows, the reservation of tracked stock (a lot or serial), the reservation of a line added later.
+/// Since F-IMPL-155 tracked items are reserved at the warehouse, a line added later is reserved and a reservation grows with the quantity of its line, and a reversed delivery gives its reservation back (F-IMPL-156).
 /// </summary>
 public sealed partial class OrderCommands
 {
@@ -40,7 +40,8 @@ public sealed partial class OrderCommands
     internal static async Task<Guid?> ActiveReservationOfLineAsync(TenantTransaction tx, Guid tenantId, Guid companyId, Guid orderId, int lineNo, Guid warehouse, CancellationToken ct) =>
         (await ActiveOfLineAsync(tx, tenantId, companyId, orderId, lineNo, ct)).Where(r => r.Warehouse == warehouse).Select(r => (Guid?)r.Id).FirstOrDefault();
 
-    /// <summary>Best effort at placement (3.1): what is available, possibly nothing; the shortfall is the backorder that apps plan. Lines of stocked items with a warehouse only.</summary>
+    /// <summary>Best effort at placement (3.1): what is available, possibly nothing; the shortfall is the backorder that apps plan. Lines of stocked items with a warehouse only. A tracked item is reserved
+    /// at the warehouse (no lot named): a delivery of any lot consumes it (10, 4.5).</summary>
     private static async Task<List<LineReservationResult>> AutoReserveAsync(
         TenantTransaction tx, Guid tenantId, Guid companyId, CommandContext ctx, Guid orderId, List<NewLine> lines, CancellationToken ct)
     {
@@ -49,37 +50,74 @@ public sealed partial class OrderCommands
         {
             NewLine l = lines[i];
             if (l.Fulfilment != "STOCK" || l.Warehouse is not { } warehouse) continue;
-            int lineNo = i + 1;
-            await LockItemAsync(tx, companyId, l.ItemId, ct);
-            string baseUnit, tracking;
-            await using (var cmd = tx.Command("select base_unit, tracking_mode from core.item where tenant_id = @t and item_id = @i"))
-            {
-                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("i", l.ItemId);
-                await using var r = await cmd.ExecuteReaderAsync(ct);
-                await r.ReadAsync(ct);
-                baseUnit = r.GetString(0).Trim(); tracking = r.GetString(1).Trim();
-            }
-            if (tracking != "NONE") { results.Add(new LineReservationResult(lineNo, null, 0m, l.BaseQuantity)); continue; }
-            decimal available = await ReservationCommands.OnHandAvailableAsync(tx, tenantId, companyId, l.ItemId, warehouse, null, ct)
-                - await ReservationCommands.ReservedAsync(tx, tenantId, companyId, l.ItemId, warehouse, null, false, ct);
-            decimal reserve = Math.Min(l.BaseQuantity, Math.Max(0m, available));
-            if (reserve <= 0m) { results.Add(new LineReservationResult(lineNo, null, 0m, l.BaseQuantity)); continue; }
-            Guid id = Guid.NewGuid();
-            await using (var cmd = tx.Command(
-                "insert into core.stock_reservation (tenant_id, company_id, reservation_id, item_id, warehouse_id, tracking_id, demand_ref_type, demand_ref, unit_code, created_by, correlation_id, idempotency_key) " +
-                "values (@t, @c, @r, @i, @w, null, 'ORDER_LINE', @dr, @u, @by, @corr, @key)"))
-            {
-                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("r", id); cmd.Parameters.AddWithValue("i", l.ItemId);
-                cmd.Parameters.AddWithValue("w", warehouse); cmd.Parameters.AddWithValue("dr", DemandRef(orderId, lineNo)); cmd.Parameters.AddWithValue("u", baseUnit);
-                cmd.Parameters.AddWithValue("by", ctx.Actor); cmd.Parameters.AddWithValue("corr", ctx.CorrelationId); cmd.Parameters.AddWithValue("key", $"{(ctx.IdempotencyKey.Length > 85 ? ctx.IdempotencyKey[..85] : ctx.IdempotencyKey)}#R{lineNo}");
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-            await ReservationCommands.AppendEventAsync(tx, tenantId, companyId, id, "CREATE", reserve, ctx.Actor, null, null, ct);
-            await ReservationCommands.EventAsync(tx, tenantId, companyId, ctx, "reservation.created", id, "CREATED", l.ItemId, warehouse, reserve, DemandRef(orderId, lineNo), ct);
-            results.Add(new LineReservationResult(lineNo, id, reserve, l.BaseQuantity - reserve));
+            results.Add(await ReserveLineAsync(tx, tenantId, companyId, ctx, orderId, i + 1, l.ItemId, warehouse, l.BaseQuantity, ct));
         }
         return results;
     }
+
+    /// <summary>Reserves up to the open quantity of a stocked sales line (F-IMPL-155): what the line already holds in the warehouse is topped up (INCREASE), else a reservation is created. Best effort, of what is
+    /// available; the shortfall is the rest. Used at placement, for a line added later and when the quantity of a line grows.</summary>
+    private static async Task<LineReservationResult> ReserveLineAsync(
+        TenantTransaction tx, Guid tenantId, Guid companyId, CommandContext ctx, Guid orderId, int lineNo, Guid item, Guid warehouse, decimal openBaseQuantity, CancellationToken ct, bool lockItem = true)
+    {
+        if (lockItem) await LockItemAsync(tx, companyId, item, ct);   // not for the stock role (a delivery reversal): the stock document has locked the item
+        var held = (await ActiveOfLineAsync(tx, tenantId, companyId, orderId, lineNo, ct)).Where(r => r.Warehouse == warehouse).ToList();
+        decimal heldSum = held.Sum(r => r.Reserved), want = openBaseQuantity - heldSum;
+        if (want <= 0m) return new LineReservationResult(lineNo, held.Select(r => (Guid?)r.Id).FirstOrDefault(), heldSum, 0m);
+        decimal available = await ReservationCommands.OnHandAvailableAsync(tx, tenantId, companyId, item, warehouse, null, ct)
+            - await ReservationCommands.ReservedAsync(tx, tenantId, companyId, item, warehouse, null, false, ct);
+        decimal reserve = Math.Min(want, Math.Max(0m, available));
+        if (reserve <= 0m) return new LineReservationResult(lineNo, held.Select(r => (Guid?)r.Id).FirstOrDefault(), heldSum, want);
+        if (held.Count > 0)
+        {
+            await ReservationCommands.AppendEventAsync(tx, tenantId, companyId, held[0].Id, "INCREASE", reserve, ctx.Actor, null, null, ct);
+            await ReservationCommands.EventAsync(tx, tenantId, companyId, ctx, "reservation.adjusted", held[0].Id, "CHANGED", item, warehouse, reserve, DemandRef(orderId, lineNo), ct);
+            return new LineReservationResult(lineNo, held[0].Id, heldSum + reserve, want - reserve);
+        }
+        string baseUnit;
+        await using (var cmd = tx.Command("select base_unit from core.item where tenant_id = @t and item_id = @i"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("i", item);
+            baseUnit = ((string)(await cmd.ExecuteScalarAsync(ct))!).Trim();
+        }
+        Guid id = Guid.NewGuid();
+        await using (var cmd = tx.Command(
+            "insert into core.stock_reservation (tenant_id, company_id, reservation_id, item_id, warehouse_id, tracking_id, demand_ref_type, demand_ref, unit_code, created_by, correlation_id, idempotency_key) " +
+            "values (@t, @c, @r, @i, @w, null, 'ORDER_LINE', @dr, @u, @by, @corr, @key)"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("r", id); cmd.Parameters.AddWithValue("i", item);
+            cmd.Parameters.AddWithValue("w", warehouse); cmd.Parameters.AddWithValue("dr", DemandRef(orderId, lineNo)); cmd.Parameters.AddWithValue("u", baseUnit);
+            cmd.Parameters.AddWithValue("by", ctx.Actor); cmd.Parameters.AddWithValue("corr", ctx.CorrelationId); cmd.Parameters.AddWithValue("key", $"{(ctx.IdempotencyKey.Length > 85 ? ctx.IdempotencyKey[..85] : ctx.IdempotencyKey)}#R{lineNo}");
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        await ReservationCommands.AppendEventAsync(tx, tenantId, companyId, id, "CREATE", reserve, ctx.Actor, null, null, ct);
+        await ReservationCommands.EventAsync(tx, tenantId, companyId, ctx, "reservation.created", id, "CREATED", item, warehouse, reserve, DemandRef(orderId, lineNo), ct);
+        return new LineReservationResult(lineNo, id, reserve, want - reserve);
+    }
+
+    /// <summary>A delivery is reversed (F-IMPL-155): the goods are on hand again, so an open stocked line of a sales order is reserved again, best effort, up to its open quantity, when the company setting
+    /// auto_reserve is on (the reservation that the delivery consumed is gone). The order rows are locked by the caller.</summary>
+    internal static async Task RestoreReservationsAsync(TenantTransaction tx, Guid tenantId, Guid companyId, CommandContext ctx, IEnumerable<(Guid OrderId, int LineNo)> lines, CancellationToken ct)
+    {
+        foreach (var (orderId, lineNo) in lines.Distinct().OrderBy(l => l.OrderId).ThenBy(l => l.LineNo))
+        {
+            Guid item; Guid? warehouse; string status, fulfilment; decimal baseQuantity; DateOnly orderDate;
+            await using (var cmd = tx.Command(
+                "select l.item_id, l.warehouse_id, l.line_status, l.fulfilment_type, l.base_quantity, o.order_date from core.sales_order_line l join core.sales_order o on o.tenant_id = l.tenant_id and o.company_id = l.company_id " +
+                "and o.sales_order_id = l.sales_order_id where l.tenant_id = @t and l.company_id = @c and l.sales_order_id = @o and l.line_no = @n"))
+            {
+                cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("o", orderId); cmd.Parameters.AddWithValue("n", lineNo);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (!await r.ReadAsync(ct)) continue;
+                item = r.GetGuid(0); warehouse = r.IsDBNull(1) ? null : r.GetGuid(1); status = r.GetString(2).Trim(); fulfilment = r.GetString(3).Trim(); baseQuantity = r.GetDecimal(4);
+                orderDate = DateOnly.FromDateTime(r.GetDateTime(5));
+            }
+            if (status != "OPEN" || fulfilment != "STOCK" || warehouse is not { } wh || !(await ReadSettingsAsync(tx, tenantId, companyId, orderDate, ct)).AutoReserve) continue;
+            decimal open = baseQuantity - await FulfilledBaseAsync(tx, OrderKind.Sales, tenantId, companyId, orderId, lineNo, ct);
+            if (open > 0m) await ReserveLineAsync(tx, tenantId, companyId, ctx, orderId, lineNo, item, wh, open, ct, lockItem: false);
+        }
+    }
+
 
     /// <summary>A line is short-closed or cancelled, or its warehouse changes: its reservations are released (4.4).</summary>
     private static async Task ReleaseLineReservationsAsync(TenantTransaction tx, Guid tenantId, Guid companyId, CommandContext ctx, Guid orderId, int lineNo, string? reason, CancellationToken ct)

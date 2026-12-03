@@ -843,6 +843,33 @@ PROPOSED, written down so that spec and code agree. It builds on 09, 3 and 12, 1
 1. **Built.** No migration. `invoice-issue-records:list` (`read.ledger`): filters `company_id`, `invoice_kind`, `invoice_id`, `document_id`, `delivery_channel`, `document_sha256` (hexadecimal, case-insensitive), `issued_from` and `issued_to`; order `issued_at`, `issue_id`; signed cursors, default limit 100, maximum 500. Errors `READ.INVALID_FILTER`, `READ.CURSOR_INVALID`, `READ.LIMIT_EXCEEDED`. Implemented in `InvoiceIssueReads`.
 2. **Not built.** Nothing of the list itself (the `issue_state` filter and the include `issue_records` of the invoice lists exist since F-IMPL-90).
 
+### 13.2di Split of a covered receipt line in the base unit (F-IMPL-158, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 7.1 and 10, 5.6.1. No migration. Implemented in `FulfilmentCommands` (`PostCoreAsync`, the split of a covered line).
+
+1. **Built.** A receipt line that an earlier invoice covers in part is split in two movement lines (the covered units at the invoice value, the rest at the order price). When the covered quantity is not a whole number of the unit of the receipt line (10 pieces on a line of 2 pallets of 24), the two movement lines are in the base unit of the item, in base quantities. The receipt line keeps its own quantity and unit; only the movements of the stock document are in the base unit. `LIMIT.RECEIPT_SPLIT_UNIT_NOT_BUILT` stays for a quantity that exceeds the quantity scale of the base unit.
+### 13.2dh Supplier invoice after the return of a receipt line (F-IMPL-157, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 7.2 (quantity D1) and on 13.2br and 13.2bq. No migration. Implemented in `PurchaseInvoiceCommands` (`ReadReceiptLinesAsync`, `ComputeSharesAsync`). `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT` is removed from the catalog.
+
+1. **Built.** A THREE_WAY (and the received part of a TWO_WAY) stock line may be invoiced after a posted, not reversed purchase return of its receipt lines. The limit of the line is received less returned (`OpenToInvoice`), and the allocation to receipt lines takes at most received less returned less invoiced of each receipt line, so a returned quantity is never matched. The share of the GR/IR credit item that an invoice clears is proportional to the base quantity of the receipt line as before; the invoice that completes what is left of a returned line takes the item less the returned share, so the returned part (the value at which the return took the goods out) stays on the item.
+2. **Open items.** The return debits GR/IR at the receipt value, in a stock document of its own. The returned part of the receipt credit item and the debit item of the return therefore stay open and net to zero in the GR/IR account. They are cleared by `purchase-credit-notes:post` of kind RETURN (13.2bq, when the supplier credits the return) or by `gr-ir:write-off` (their residual is part of the order line, 13.2br). No clearing between the two is made by the invoice.
+3. **Not built.** A clearing of the returned part of the item against the debit item of the return in the invoice transaction.
+### 13.2dg Auto-reservation for tracked items, added lines, growing quantities and reversed deliveries (F-IMPL-155 and F-IMPL-156, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 3.1, 4.4, 10, 4.5 and on 13.2bm. No migration. Implemented in `OrderCommands.Reservations` (`ReserveLineAsync`).
+
+1. **Built.** With the company setting `auto_reserve` on, (a) a tracked item (LOT or SERIAL) is reserved like any stocked item, at the warehouse with no lot named, so that a delivery of any lot consumes the reservation (the check of 10, 4.5 allows a reservation without lot); (b) a line added by `sales-orders:add-line` (and `ic-orders:add-line` on the sales side) is reserved best effort, the result carries `reservations`; (c) when the quantity of a line grows (`sales-orders:change`), the reservation of the line is topped up with what is available (an `INCREASE` event on the existing reservation, else a new one), best effort up to the open quantity.
+2. **A reversed delivery** (`sales-deliveries:reverse`, also the seller side of `ic-deliveries:reverse`) puts the goods back on hand, and each open stocked line of its sales order is reserved again, best effort up to the open quantity, when the setting is on (the reservation the delivery consumed is gone). It runs in the transaction of the reversal under the item lock that the stock document took, and needs no new right.
+3. **Not built.** The reservation of a specific lot or serial by the order flows (the caller can still reserve a lot with `reservations:create`).
+
+### 13.2df Return dispositions QUARANTINE and BLOCKED (F-IMPL-154, 2026-12-03)
+
+PROPOSED, written down so that spec and code agree. It builds on 11, 5.4, 10, 3.6 and on 13.2y. No migration (the columns `disposition` and `stock_status` of 0041 allow the values). Implemented in `ReturnCommands`.
+
+1. **Built.** A line of `sales-returns:post` takes the disposition `QUARANTINE` or `BLOCKED` besides `AVAILABLE`: the goods come back at the original issue cost as in any return (the cost of goods sold is reversed, inventory is debited), but the `RETURN_IN` movement, the return line (`stock_status`) and the line hash carry that stock status, so the stock is on hand but neither available nor deliverable (10, 3.6). `location_id` as before. `sales-returns:reverse` mirrors the status.
+2. **Not built.** `SCRAP` (no stock re-entry; the journal treatment of scrapped goods is not specified), a disposition on a purchase return (the goods leave stock, there is no status to choose), and on dropship returns: all `LIMIT.RETURN_DISPOSITION_NOT_BUILT`. Any other value is refused with the same code.
+
 ### 13.2de Reads of intercompany document pairs (F-IMPL-153, 2026-12-03)
 
 PROPOSED, written down so that spec and code agree. It builds on 11, 8, 6.7 and on 13.2cv, 13.2cw, 13.2da. No migration. Implemented in `DocumentReads`.
@@ -1041,7 +1068,7 @@ PROPOSED, written down so that spec and code agree. It builds on 13.2bn, 13.2cb 
 
 1. **Built.** A dropship purchase line whose confirmation was returned can be invoiced for what is left: the quantity of a confirmation is its quantity less its sales returns (reversals count back), the quantity limit of the line is the confirmed less the purchase returns less the invoiced, and a part of a confirmation takes its share of what is left of the credit item after the return clearing (the part that completes it takes the rest, in every currency). The difference to the invoice value is cost of goods sold, a foreign currency adds the realised exchange difference as in 13.2cb.
 2. **Choices.** The sales return reduces the quantity of the confirmation, the purchase return reduces the quantity limit of the line; a return posted on one side only leaves the other limit unchanged (the invoice is then refused for want of quantity or leaves a residual that can be written off).
-3. **Not built.** The credit note by return of a dropship line and the pair reversal of 5.6. The stock lines of receipts keep `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT`.
+3. **Not built.** The credit note by return of a dropship line and the pair reversal of 5.6.
 
 ### 13.2cc Clearing of the debit item of a dropship return (F-IMPL-123, 2026-12-01)
 
@@ -1049,7 +1076,7 @@ PROPOSED, written down so that spec and code agree. It builds on 13.2br, 13.2cb 
 
 1. **Built.** The sales return of a dropship confirmation takes the transaction, local, group and reporting amounts as the cumulative share of the confirmation (the last return takes the rest). In the same transaction its debit item (Dr DROPSHIP_CLEARING) is cleared against the credit item of the confirmation, one clearing of method AUTO_MATCH per return line, when that item still holds the share in every currency. Otherwise (the supplier invoice has cleared it) the debit item stays open for a credit note. The reversal of the return resets the clearing before it mirrors the journal.
 2. **Choices.** The CLEARING head is locked before the FULFILMENT head. The purchase return posts no journal and clears nothing. The group and reporting amounts of a return in local currency are now the share of the confirmation, not those of the return date.
-3. **Not built.** A supplier invoice after a return stays `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT`; the credit note by return of a dropship line; the pair reversal of 5.6.
+3. **Not built.** the credit note by return of a dropship line; the pair reversal of 5.6.
 
 ### 13.2cb Dropship lines in a foreign currency (F-IMPL-122, 2026-12-01)
 
@@ -1057,7 +1084,7 @@ PROPOSED, written down so that spec and code agree. It builds on 13.2bk, 13.2bs,
 
 1. **Built.** A dropship confirmation of a purchase line in a foreign currency posts its DROPSHIP_COST journal in the order currency (the quantity share of the line net amount); the local value is that at the rate of the confirmation date and is the `value_lc` of the confirmation. The supplier invoice in that currency matches the DROPSHIP_CLEARING item: the price difference is cost of goods sold at the rate of the invoice date and the clearing carries the realised exchange difference document. A credit note by amount takes COGS out at the book rate of the confirmation (its `value_lc` over the transaction amount of its journal), the rest to the amount at the rate of the credit date is the exchange difference. A sales return posts its journal in the currency of the confirmation with the cumulative transaction share and the book value in local currency; the return that completes the confirmation takes the rest in both currencies. The reversals of all of these use the existing paths.
 2. **Choices.** The transaction value of a confirmation is read from the COGS line of its journal, no column is added. A sales return takes the group and reporting amounts at the rate of the return date, not at the book rate of the confirmation. The lines of one return must have confirmations in one currency (`SCHEMA.INVALID_VALUE`). Test rates must agree across currencies (USD to EUR is USD to DKK times 0.134), else a cleared amount exceeds the line (a DB check).
-3. **Not built.** The clearing of the debit item of a return against the credit of its confirmation (also not built in local currency, 13.2br); a supplier invoice after a return stays `LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT`; a sales invoice in a foreign currency for the sales side of a dropship line is not touched; the confirmation of a line whose purchase currency differs from its sales currency posts the cost in the purchase currency only.
+3. **Not built.** The clearing of the debit item of a return against the credit of its confirmation (also not built in local currency, 13.2br); a sales invoice in a foreign currency for the sales side of a dropship line is not touched; the confirmation of a line whose purchase currency differs from its sales currency posts the cost in the purchase currency only.
 
 ### 13.2ca Invoice before receipt in a foreign currency (F-IMPL-121, 2026-11-30)
 
@@ -1177,7 +1204,7 @@ PROPOSED, written down so that spec and code agree. It builds on 11, 3.1, 4.4, 6
 
 1. **Built.** Migration 0066: `core.lock_item_company` and the insert rights of the order role on the reservation tables. Best effort auto-reservation at placement, consumption by deliveries, release by short-close, cancellation and a change of warehouse, reduction when the quantity falls.
 2. **Choices.** The result of `sales-orders:create` has `reservations` only when the setting is on. A tracked item is not reserved. The counter of the order is locked before the item rows.
-3. **Not built.** Growth of a reservation with the quantity, lines added later, tracked stock, a reversed delivery giving its reservation back.
+3. **Not built.** Nothing of the list (growth with the quantity, lines added later, tracked stock and the reversed delivery since 13.2dg).
 
 ### 13.2bl Address snapshots of orders (F-IMPL-106, 2026-11-26)
 
@@ -1647,7 +1674,7 @@ PROPOSED, written down so that spec and code agree. It builds on 13.2w and 13.2x
 2. **Lines.** A line names a goods line of a posted delivery or receipt that is not a reversal; the lines of one return belong to one customer or supplier, a restricted partner is refused, one line for each delivery or receipt line. A return can exceed neither the delivered or received quantity nor what is already returned (`ORDER.RETURN_EXCEEDS_DELIVERED`), computed under the order lock. The goods go to the warehouse and location of the original line.
 3. **Value.** The stock moves at the value of the original movement in proportion to the returned quantity; the return that takes the last of the quantity takes the rest of the value. A sales return is a `RETURN_IN` and debits inventory against COGS, a purchase return is a `RETURN_OUT` and debits GR/IR against inventory. A purchase return of goods that are gone is refused with INVENTORY.RECEIPT_CONSUMED. The movements name the original movement (`valuation_ref_*`).
 4. **Chain.** A return is a node of the FULFILMENT chain; its row hash is the detail_digest of the STOCK_RETURN document. The delivery or receipt cannot be reversed while a return that is not reversed names it.
-5. **Not built.** The reversal of a return, dispositions other than AVAILABLE, service lines, tracking, dropship returns, migrated documents, FIFO, return credit notes, the clearing of the GR/IR debit against the receipt credit.
+5. **Not built.** The reversal of a return, dispositions other than AVAILABLE (QUARANTINE and BLOCKED on sales returns since 13.2df), service lines, tracking, dropship returns, migrated documents, FIFO, return credit notes, the clearing of the GR/IR debit against the receipt credit.
 
 ### 13.2x Reversal of stock documents, deliveries and receipts (F-IMPL-52, 2026-11-19)
 

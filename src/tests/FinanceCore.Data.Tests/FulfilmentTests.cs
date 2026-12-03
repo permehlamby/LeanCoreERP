@@ -470,7 +470,7 @@ public class FulfilmentTests
         Assert.Equal(["ORDER.RETURN_EXCEEDS_DELIVERED"], Codes(await Return("ret4", 1)));
 
         // the checks of the request
-        Assert.Equal(["LIMIT.RETURN_DISPOSITION_NOT_BUILT"], Codes(await Return("ret5", 1, "QUARANTINE")));
+        Assert.Equal(["LIMIT.RETURN_DISPOSITION_NOT_BUILT"], Codes(await Return("ret5", 1, "SCRAP")));
         Assert.Equal(["AUTH.PERMISSION_MISSING"], Codes(await Return("ret6", 1, null, "sales.deliver")));
         Assert.Equal(["CONFIG.INVALID_REFERENCE"], Codes(await returns.PostSalesReturnAsync(t.TenantId, Ctx(s, "ret7", "sales.return"), new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", delivery.DocumentId, 9, 1, "C62", "X")]))));
         Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await returns.PostSalesReturnAsync(t.TenantId, Ctx(s, "ret8", "sales.return"), new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", delivery.DocumentId, 1, 0, "C62", "X")]))));
@@ -479,6 +479,51 @@ public class FulfilmentTests
         Assert.Equal(m.DocumentId, replay.Value!.DocumentId);
         var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v", "chain.verify"), new(t.CompanyId, "LEDGER"));
         Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, Describe(verify));
+    }
+
+    [Fact]
+    public async Task ASalesReturnOfQuarantineOrBlockedGoodsPutsThemBackWithThatStatusAndIsReversedWithIt()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var returns = new ReturnCommands(t.App);
+        await ReceiveAsync(s, "r1", await PurchaseOrderAsync(s, "po", 100, 10), 100);
+        var so = await SalesOrderAsync(s, "so", GoodsLine(s, 30, 25));
+        var delivery = (await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d1", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.OrderId, 1, 30, "C62")]))).Value!;
+        Task<CommandResult<FulfilmentResult>> Return(string key, decimal qty, string? disposition) =>
+            returns.PostSalesReturnAsync(t.TenantId, Ctx(s, key, "sales.return"), new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", delivery.DocumentId, 1, qty, "C62", "DAMAGED", disposition)], "RMA-1"));
+
+        var quarantine = await Return("q1", 10, "QUARANTINE");
+        Assert.True(quarantine.Status == CommandStatus.Ok, Describe(quarantine));
+        var blocked = await Return("q2", 5, "BLOCKED");
+        Assert.True(blocked.Status == CommandStatus.Ok, Describe(blocked));
+        // valued at the original cost like any return: the cost of goods sold is reversed, the inventory comes back
+        Assert.Equal((100m + 50m, 300m - 150m), (await BalanceAsync(s, s.Inventory) - 700m, await BalanceAsync(s, s.Cogs)));
+        // the stock came back with the status of the disposition, on the movement, the return line and the return document line
+        Assert.Equal(("QUARANTINE", "QUARANTINE", "QUARANTINE"), (
+            await t.ScalarAsync<string>($"select stock_status from core.stock_movement where tenant_id = @t and stock_document_id = '{quarantine.Value!.StockDocumentId}'"),
+            await t.ScalarAsync<string>($"select stock_status from core.sales_return_line where tenant_id = @t and return_id = '{quarantine.Value.DocumentId}'"),
+            await t.ScalarAsync<string>($"select disposition from core.sales_return_line where tenant_id = @t and return_id = '{quarantine.Value.DocumentId}'")));
+        Assert.Equal("BLOCKED", await t.ScalarAsync<string>($"select stock_status from core.stock_movement where tenant_id = @t and stock_document_id = '{blocked.Value!.StockDocumentId}'"));
+        // not deliverable: the available stock is what was left plus nothing of the returned
+        Assert.Equal(70m, await t.ScalarAsync<decimal>("select coalesce(sum(base_quantity), 0) from core.stock_movement where tenant_id = @t and stock_status = 'AVAILABLE'"));
+        Assert.Equal(15m, await t.ScalarAsync<decimal>("select coalesce(sum(base_quantity), 0) from core.stock_movement where tenant_id = @t and stock_status <> 'AVAILABLE'"));
+
+        // an unknown disposition is refused (a purchase return has none: the goods leave)
+        Assert.Equal(["LIMIT.RETURN_DISPOSITION_NOT_BUILT"], Codes(await Return("q3", 1, "WHATEVER")));
+
+        // the reversal mirrors the status
+        var rev = await returns.ReverseSalesReturnAsync(t.TenantId, Ctx(s, "qr", "sales.return"), new(t.CompanyId, quarantine.Value.DocumentId, "CORRECTION"));
+        Assert.True(rev.Status == CommandStatus.Ok, Describe(rev));
+        Assert.Equal(0m, await t.ScalarAsync<decimal>("select coalesce(sum(base_quantity), 0) from core.stock_movement where tenant_id = @t and stock_status = 'QUARANTINE'"));
+        Assert.Equal("QUARANTINE", await t.ScalarAsync<string>($"select stock_status from core.sales_return_line where tenant_id = @t and return_id = '{rev.Value!.DocumentId}'"));
+        var verify = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v", "chain.verify"), new(t.CompanyId, "LEDGER"));
+        Assert.True(verify.Status == CommandStatus.Ok && verify.Value!.Ok, Describe(verify));
+        foreach (string chain in new[] { "STOCK", "FULFILMENT" })
+        {
+            var v = await new ChainVerification(t.App).VerifyAsync(t.TenantId, t.Context("v" + chain, "chain.verify"), new(t.CompanyId, chain));
+            Assert.True(v.Status == CommandStatus.Ok && v.Value!.Ok, chain + " " + Describe(v));
+        }
     }
 
     [Fact]
@@ -1186,12 +1231,66 @@ public class FulfilmentTests
         Assert.True(moved.Status == CommandStatus.Ok, Describe(moved));
         Assert.Equal((0m, 5m), (await ReservedOf(third.Value.OrderId, 1), await Available()));
 
+        // F-IMPL-155: a reversed delivery puts the goods back on hand, and the open line is reserved again (the 3 still reserved of the third order are gone: it was moved)
+        await DirectReceiptAsync(s, "stock3", 4, 10);
+        var fourth = await s.Orders.CreateAsync(OrderKind.Sales, t.TenantId, Ctx(s, "so5", "sales.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-10"), ("order_currency", "DKK"), ("customer_partner_id", s.Customer)), [GoodsLine(s, 4, 50)]));
+        Assert.Equal(4m, await ReservedOf(fourth.Value!.OrderId, 1));
+        var delivered = await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d5", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("L1", fourth.Value.OrderId, 1, 4, "C62", s.Warehouse)]));
+        Assert.True(delivered.Status == CommandStatus.Ok, Describe(delivered));
+        Assert.Equal(0m, await ReservedOf(fourth.Value.OrderId, 1));
+        var undone = await s.Cmds.ReverseDeliveryAsync(t.TenantId, Ctx(s, "dr5", "sales.deliver"), new(t.CompanyId, delivered.Value!.DocumentId, "CORRECTION"));
+        Assert.True(undone.Status == CommandStatus.Ok, Describe(undone));
+        Assert.Equal((4m, 5m), (await ReservedOf(fourth.Value.OrderId, 1), await Available()));
+
         // without the setting nothing is reserved
         await t.ExecuteAsync("insert into core.company_order_setting_version (tenant_id, company_id, effective_from, auto_reserve, created_by) values (@t, @c, date '2026-03-11', false, 'test')");
         var plain = await s.Orders.CreateAsync(OrderKind.Sales, t.TenantId, Ctx(s, "so4", "sales.order"), new(
             D(("company_id", t.CompanyId), ("order_date", "2026-03-12"), ("order_currency", "DKK"), ("customer_partner_id", s.Customer)), [GoodsLine(s, 2, 50)]));
         Assert.Null(plain.Value!.Reservations);
         Assert.Equal(0m, await ReservedOf(plain.Value.OrderId, 1));
+    }
+
+    [Fact]
+    public async Task AutoReservationAlsoReservesATrackedItemALineAddedLaterAndGrowsWithTheQuantityOfItsLine()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        await t.ExecuteAsync("insert into core.company_order_setting_version (tenant_id, company_id, effective_from, auto_reserve, created_by) values (@t, @c, date '2026-01-01', true, 'test')");
+        Guid group = await t.ScalarAsync<Guid>("select item_group_id from core.item where tenant_id = @t and item_id = @i", ("i", s.Item));
+        Guid lotItem = await MasterAsync(t, "items", "lot", D(("item_no", "LOT-R"), ("name", "Lot item"), ("item_type", "GOODS"), ("base_unit", "C62"), ("quantity_scale", 0), ("item_group_id", group), ("tracking_mode", "LOT")));
+        await MasterAsync(t, "item-companies", "iclotr", D(("company_id", t.CompanyId), ("item_id", lotItem), ("valuation_method", "MOVING_AVERAGE")));
+        var po = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "po", "purchase.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "DKK"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DE")),
+            [D(("item_id", lotItem), ("quantity", 20), ("unit_code", "C62"), ("unit_price", 10m), ("warehouse_id", s.Warehouse))]));
+        Assert.True((await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.Value!.OrderId, 1, 20, "C62", Tracking: new StockTracking("L-1"))]))).Status == CommandStatus.Ok);
+        async Task<decimal> ReservedOf(Guid order, int line) => await t.ScalarAsync<decimal>(
+            $"select coalesce(sum(e.base_quantity), 0) from core.stock_reservation r join core.stock_reservation_event e on e.tenant_id = r.tenant_id and e.reservation_id = r.reservation_id where r.tenant_id = @t and r.demand_ref = '{order}/{line}'");
+
+        // a tracked item is reserved at the warehouse, and a delivery of its lot consumes the reservation
+        var so = await s.Orders.CreateAsync(OrderKind.Sales, t.TenantId, Ctx(s, "so1", "sales.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-10"), ("order_currency", "DKK"), ("customer_partner_id", s.Customer)), [W(GoodsLine(s, 8, 25m), "item_id", lotItem)]));
+        Assert.True(so.Status == CommandStatus.Ok, Describe(so));
+        Assert.Equal((8m, 0m), (so.Value!.Reservations!.Single().ReservedBaseQuantity, so.Value.Reservations!.Single().ShortfallBaseQuantity));
+        Assert.Equal(8m, await ReservedOf(so.Value.OrderId, 1));
+
+        // a quantity that grows tops the reservation up with what is available (12 on hand are free: 20 - 8)
+        var grown = await s.Orders.ChangeAsync(OrderKind.Sales, t.TenantId, Ctx(s, "ch1", "sales.order"), new(so.Value.OrderId, so.Value.RowVersion, null, [new(1, D(("quantity", 15)))]));
+        Assert.True(grown.Status == CommandStatus.Ok, Describe(grown));
+        Assert.Equal(15m, await ReservedOf(so.Value.OrderId, 1));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.stock_reservation where tenant_id = @t and demand_ref = @d", ("d", $"{so.Value.OrderId}/1")));
+        var tooMuch = await s.Orders.ChangeAsync(OrderKind.Sales, t.TenantId, Ctx(s, "ch2", "sales.order"), new(so.Value.OrderId, grown.Value!.RowVersion, null, [new(1, D(("quantity", 30)))]));
+        Assert.Equal(20m, await ReservedOf(so.Value.OrderId, 1));   // best effort: all that is on hand, the rest is the shortfall
+
+        // the delivery of the lot consumes it
+        var d = await s.Cmds.PostDeliveryAsync(t.TenantId, Ctx(s, "d1", "sales.deliver"), new(t.CompanyId, new DateOnly(2026, 3, 12), [new("D1", so.Value.OrderId, 1, 5, "C62", Tracking: new StockTracking("L-1"))]));
+        Assert.True(d.Status == CommandStatus.Ok, Describe(d));
+        Assert.Equal(15m, await ReservedOf(so.Value.OrderId, 1));
+
+        // a line added later is reserved when there is stock (all 15 on hand are reserved by the first line: nothing is left, the quantity is the shortfall)
+        var added = await s.Orders.AddLineAsync(OrderKind.Sales, t.TenantId, Ctx(s, "al1", "sales.order"), new(so.Value.OrderId, tooMuch.Value!.RowVersion, W(GoodsLine(s, 4, 25m), "item_id", lotItem)));
+        Assert.True(added.Status == CommandStatus.Ok, Describe(added));
+        Assert.Equal((0m, 4m), (added.Value!.Reservations!.Single().ReservedBaseQuantity, added.Value.Reservations!.Single().ShortfallBaseQuantity));
     }
 
     [Fact]
@@ -1892,6 +1991,31 @@ public class FulfilmentTests
         s.T.ScalarAsync<long>($"select count(*) from core.journal_line_open_item oi join core.journal_line l using (tenant_id, company_id, document_id, line_no) where oi.tenant_id = @t and oi.document_id = '{document}' and l.account_id = '{account}' and oi.clearing_status = '{status}'");
 
     [Fact]
+    public async Task ASupplierInvoiceAfterTheReturnOfPartOfAReceiptLineMatchesWhatIsLeftOfItAndLeavesTheReturnedPartOnItsItem()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        var po = await DomesticPurchaseOrderAsync(s, "po", 100, 10);
+        var receipt = await ReceiveAsync(s, "r1", po, 100);
+        var returns = new ReturnCommands(t.App);
+        Assert.Equal(CommandStatus.Ok, (await returns.PostPurchaseReturnAsync(t.TenantId, Ctx(s, "pr1", "purchase.return"), new(t.CompanyId, new DateOnly(2026, 3, 14), [new("R1", receipt.DocumentId, 1, 40, "C62", "WRONG_ITEM")]))).Status);
+
+        // 100 received less 40 returned: 61 is too much, 60 is the whole of what is left
+        var tooMuch = await PostPurchaseInvoice(s, "i0", "SI-0", 838.75m, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 61, 11, 671, pur.Code, 167.75m));
+        Assert.Contains("MATCH.QUANTITY_EXCEEDS_RECEIVED", Codes(tooMuch));
+        var r = await PostPurchaseInvoice(s, "i1", "SI-1", 825, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 60, 11, 660, pur.Code, 165));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+
+        // GR/IR: the credit of the receipt (1000) less the debit of the return (400) and the debit of the invoice at the receipt value (600); the price difference of 60 is on hand
+        Assert.Equal(0m, await BalanceAsync(s, s.GrIr));
+        Assert.Equal(660m, await BalanceAsync(s, s.Inventory));
+        // nothing is left to invoice
+        var more = await PostPurchaseInvoice(s, "i2", "SI-2", 13.75m, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 1, 11, 11, pur.Code, 2.75m));
+        Assert.Contains("MATCH.QUANTITY_EXCEEDS_RECEIVED", Codes(more));
+    }
+
+    [Fact]
     public async Task AnAmountCreditNoteCorrectsThePriceOfAStockLineAndTheCostOfTheStockOnHand()
     {
         var s = await SetupAsync();
@@ -2192,6 +2316,35 @@ public class FulfilmentTests
         Assert.True(right.Status == CommandStatus.Ok, Describe(right));
         var free = await PostPurchaseInvoice(s, "i3", "SI-2", 125, DirectLine(unnamed.Value!.StockDocumentId, 10, 10, 100, pur.Code, 25));
         Assert.True(free.Status == CommandStatus.Ok, Describe(free));
+    }
+
+    [Fact]
+    public async Task AReceiptLineInAUnitThatTheCoveredQuantityDoesNotDivideIsSplitInTheBaseUnit()
+    {
+        var s = await SetupAsync();
+        var t = s.T;
+        var pur = await PurchaseSetupAsync(s);
+        await t.ExecuteAsync("insert into core.company_order_setting_version (tenant_id, company_id, effective_from, allow_invoice_before_receipt, created_by) values (@t, @c, date '2026-01-01', true, 'test')");
+        var created = await s.Orders.CreateAsync(OrderKind.Purchase, t.TenantId, Ctx(s, "po", "purchase.order"), new(
+            D(("company_id", t.CompanyId), ("order_date", "2026-03-01"), ("order_currency", "DKK"), ("supplier_partner_id", s.Supplier), ("ship_from_country", "DK")),
+            [D(("item_id", s.Item), ("quantity", 100), ("unit_code", "C62"), ("unit_price", 10), ("warehouse_id", s.Warehouse), ("match_mode", "TWO_WAY"))]));
+        var po = created.Value!;
+        Assert.Equal(CommandStatus.Ok, (await PostPurchaseInvoice(s, "i1", "SI-1", 137.5m, new PurchaseInvoiceLineInput("L1", po.OrderId, 1, 10, 11, 110, pur.Code, 27.5m))).Status);
+
+        // two pallets of 24 are 48 pieces: the 10 pieces that the invoice covers are not a whole number of pallets, so the line is split in pieces
+        var r = await s.Cmds.PostReceiptAsync(t.TenantId, Ctx(s, "r1", "purchase.receive"), new(t.CompanyId, new DateOnly(2026, 3, 10), [new("R1", po.OrderId, 1, 2, "PF")], DeliveryNoteReference: "DN-1"));
+        Assert.True(r.Status == CommandStatus.Ok, Describe(r));
+        var m = r.Value!;
+        Assert.Equal((2L, 10m, "C62", 110m, "INVOICE", 38m, 380m, "COMPUTED", 490m), (
+            await t.ScalarAsync<long>($"select stock_document_line_count from core.purchase_receipt_line where tenant_id = @t and receipt_id = '{m.DocumentId}'"),
+            await t.ScalarAsync<decimal>($"select base_quantity from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 1"),
+            (await t.ScalarAsync<string>($"select unit_code from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 1")).Trim(),
+            await t.ScalarAsync<decimal>($"select value_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 1"),
+            await t.ScalarAsync<string>($"select cost_source from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 1"),
+            await t.ScalarAsync<decimal>($"select base_quantity from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 2"),
+            await t.ScalarAsync<decimal>($"select value_lc from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 2"),
+            await t.ScalarAsync<string>($"select cost_source from core.stock_movement where tenant_id = @t and stock_document_id = '{m.StockDocumentId}' and line_no = 2"),
+            await BalanceAsync(s, s.Inventory)));
     }
 
     [Fact]

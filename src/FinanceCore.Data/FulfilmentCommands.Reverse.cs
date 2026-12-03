@@ -313,6 +313,8 @@ public sealed partial class FulfilmentCommands
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("i", originalId);
             await cmd.ExecuteNonQueryAsync(ct);
         }
+        // 3.1, F-IMPL-155: the goods of a reversed delivery are on hand again; the open lines are reserved again when the company setting is on
+        if (sales) await OrderCommands.RestoreReservationsAsync(tx, tenantId, companyId, ctx, original.Where(l => l.StockLine is not null).Select(l => (l.OrderId, l.OrderLineNo)), ct);
         await ClearingPoster.MoveHeadAsync(tx, tenantId, companyId, FulfilmentHash2.ChainType, "", chainSeq, rowHash, FulfilmentHash2.Version, ct);
         Guid logId = owned ? await CommandSupport.WriteLogAsync(tx, tenantId, companyId, ctx, commandName, fingerprint, kind.Entity, documentId, ct) : Guid.Empty;
         await CommandSupport.WriteOutboxAsync(tx, tenantId, companyId, ctx, kind.Event.Replace(".posted", ".reversed", StringComparison.Ordinal), kind.Entity, $"{companyId:D}/{originalId:D}", "REVERSED", at, isAudit: true,

@@ -172,7 +172,7 @@ public sealed partial class ReturnCommands
                 {
                     ["tenant_id"] = tenantId, ["company_id"] = companyId, ["document_id"] = documentId, ["line_no"] = l.LineNo, ["source_document_id"] = l.SourceId, ["source_line_no"] = l.SourceLineNo,
                     ["order_id"] = l.OrderId, ["order_line_no"] = l.OrderLineNo, ["item_id"] = l.ItemId, ["quantity"] = -l.Quantity, ["unit_code"] = l.UnitCode, ["base_quantity"] = -l.BaseQuantity,
-                    ["reason_code"] = l.ReasonCode, ["disposition"] = l.Disposition, ["warehouse_id"] = l.Warehouse, ["location_id"] = l.Location, ["tracking_id"] = m?.TrackingId, ["stock_status"] = "AVAILABLE",
+                    ["reason_code"] = l.ReasonCode, ["disposition"] = l.Disposition, ["warehouse_id"] = l.Warehouse, ["location_id"] = l.Location, ["tracking_id"] = m?.TrackingId, ["stock_status"] = l.Disposition is "QUARANTINE" or "BLOCKED" ? l.Disposition : "AVAILABLE",
                     ["stock_document_line_no"] = m?.LineNo, ["value_lc"] = l.Value is { } v ? -v : null, ["dropship_confirmation_id"] = null
                 });
             }
@@ -216,12 +216,12 @@ public sealed partial class ReturnCommands
         {
             await using var cmd = tx.Command(
                 $"insert into core.{kind.Line} (tenant_id, company_id, return_id, line_no, {kind.SourceId}, {kind.ReturnSourceLine}, {kind.SourceOrderId}, {kind.SourceOrderLine}, item_id, quantity, unit_code, base_quantity, " +
-                "reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc) values (@t, @c, @id, @n, @sd, @sl, @o, @ol, @i, @q, @u, @bq, @rc, @disp, @w, @l, @tr, 'AVAILABLE', @stl, @v)");
+                "reason_code, disposition, warehouse_id, location_id, tracking_id, stock_status, stock_document_line_no, value_lc) values (@t, @c, @id, @n, @sd, @sl, @o, @ol, @i, @q, @u, @bq, @rc, @disp, @w, @l, @tr, @st, @stl, @v)");
             cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("c", companyId); cmd.Parameters.AddWithValue("id", documentId); cmd.Parameters.AddWithValue("n", row["line_no"]!);
             cmd.Parameters.AddWithValue("sd", row["source_document_id"]!); cmd.Parameters.AddWithValue("sl", row["source_line_no"]!); cmd.Parameters.AddWithValue("o", row["order_id"]!);
             cmd.Parameters.AddWithValue("ol", row["order_line_no"]!); cmd.Parameters.AddWithValue("i", row["item_id"]!); cmd.Parameters.AddWithValue("q", row["quantity"]!);
             cmd.Parameters.AddWithValue("u", row["unit_code"]!); cmd.Parameters.AddWithValue("bq", row["base_quantity"]!); cmd.Parameters.AddWithValue("rc", row["reason_code"]!);
-            cmd.Parameters.AddWithValue("disp", row["disposition"]!);
+            cmd.Parameters.AddWithValue("disp", row["disposition"]!); cmd.Parameters.AddWithValue("st", row["stock_status"]!);
             cmd.Parameters.Add(new NpgsqlParameter("w", NpgsqlDbType.Uuid) { Value = row["warehouse_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("l", NpgsqlDbType.Uuid) { Value = row["location_id"] ?? DBNull.Value });
             cmd.Parameters.Add(new NpgsqlParameter("tr", NpgsqlDbType.Uuid) { Value = row["tracking_id"] ?? DBNull.Value });

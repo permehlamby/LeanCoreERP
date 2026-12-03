@@ -40,7 +40,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         string Origin, string Destination, string MatchMode, decimal OverTolerancePct, string LineStatus, Guid ItemGroup, string UnitCode, decimal Quantity, bool Dropship = false);
 
     /// <summary>A receipt line: of a purchase receipt, or (Direct) a receipt movement of a stock document posted without an order (D3), whose id and line then take the place of the receipt id and line number.</summary>
-    private sealed record ReceiptLine(Guid ReceiptId, int LineNo, decimal BaseQuantity, decimal? ValueLc, Guid? StockDocumentId, int? StockDocumentLineNo, DateOnly ReceiptDate, bool Direct = false, bool CoverageInBase = false, Guid? Supplier = null, bool Dropship = false, Guid? JournalId = null, int? ItemLine = null);
+    private sealed record ReceiptLine(Guid ReceiptId, int LineNo, decimal BaseQuantity, decimal? ValueLc, Guid? StockDocumentId, int? StockDocumentLineNo, DateOnly ReceiptDate, bool Direct = false, bool CoverageInBase = false, Guid? Supplier = null, bool Dropship = false, Guid? JournalId = null, int? ItemLine = null, decimal Returned = 0m);
 
     private sealed class Link(Guid? receiptId, int? receiptLineNo, decimal baseQuantity, decimal net, ReceiptLine? receipt)
     {
@@ -258,7 +258,6 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             decimal returned = directReceipt is not null ? 0m : await SumAsync(tx,
                 "select coalesce(sum(x.base_quantity), 0) from core.purchase_return_line x join core.purchase_return h on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.return_id = x.return_id " +
                 "where x.tenant_id = @t and x.company_id = @c and x.purchase_order_id = @o and x.purchase_order_line_no = @n and h.status = 'posted' and h.reversal_of_return_id is null", tenantId, companyId, key, ct);
-            if (stock && !dropship && returned > 0m) { errors.Add(Error("LIMIT.INVOICE_AFTER_RETURN_NOT_BUILT", "P2", p + "/purchase_order_line_no", ("line_no", l.PurchaseOrderLineNo), ("returned", returned))); continue; }
             decimal invoiced = (directReceipt is not null ? await InvoicedByReceiptLineAsync(tx, tenantId, companyId, directReceipt.ReceiptId, directReceipt.LineNo, true, ct) : await InvoicedAsync(tx, tenantId, companyId, key, ct)) + running.GetValueOrDefault(key);
             decimal open = PurchaseInvoiceRules.OpenToInvoice(mode, ol.BaseQuantity, ol.OverTolerancePct, received, returned, invoiced);
 
@@ -279,7 +278,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
             {
                 decimal avail = 0m;
                 foreach (ReceiptLine c in await ReadReceiptLinesAsync(tx, tenantId, companyId, l.PurchaseOrderId, l.PurchaseOrderLineNo, ct))
-                    avail += Math.Max(0m, c.BaseQuantity - (await InvoicedByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, false, ct)
+                    avail += Math.Max(0m, c.BaseQuantity - c.Returned - (await InvoicedByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, false, ct)
                         + (c.CoverageInBase ? 0m : await CoveredByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, ct)) + receiptRunning.GetValueOrDefault((c.ReceiptId, c.LineNo))));
                 // nothing received and not invoiced: the whole line waits. Some: the received part is matched and the rest waits (a mixed line, 7.2), see the allocation below
                 if (baseQty > avail && avail == 0m) waiting = true;
@@ -305,7 +304,7 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 foreach (ReceiptLine c in candidates)
                 {
                     decimal already = await InvoicedByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, c.Direct, ct, c.Dropship) + (c.Direct || c.Dropship || c.CoverageInBase ? 0m : await CoveredByReceiptLineAsync(tx, tenantId, companyId, c.ReceiptId, c.LineNo, ct)) + receiptRunning.GetValueOrDefault((c.ReceiptId, c.LineNo));
-                    decimal take = Math.Min(left, Math.Max(0m, c.BaseQuantity - already));
+                    decimal take = Math.Min(left, Math.Max(0m, c.BaseQuantity - c.Returned - already));
                     if (take <= 0m) continue;
                     receiptRunning[(c.ReceiptId, c.LineNo)] = receiptRunning.GetValueOrDefault((c.ReceiptId, c.LineNo)) + take;
                     left -= take;
@@ -632,8 +631,10 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                 (decimal Tc, decimal Lc, decimal Gc, decimal? Rc) so = plan.Cleared.TryGetValue(wanted[key], out var seen) ? seen : (item.ClearedTc, item.ClearedLc, item.ClearedGc, item.ClearedRc);
                 decimal before = await InvoicedByReceiptLineAsync(tx, tenantId, companyId, k.ReceiptId.Value, k.ReceiptLineNo.Value, k.Direct, ct, k.Dropship);
                 running[key] = running.GetValueOrDefault(key) + k.BaseQuantity;
-                bool completes = before + running[key] >= k.Receipt!.BaseQuantity;
+                // a receipt line that was returned in part is complete when what is left of it is invoiced; the returned part stays on the item (its debit item is that of the return)
+                bool completes = before + running[key] >= k.Receipt!.BaseQuantity - k.Receipt.Returned;
                 decimal ratio = k.BaseQuantity / k.Receipt.BaseQuantity;
+                decimal returnedShare = k.Receipt.Returned / k.Receipt.BaseQuantity;
                 // a dropship confirmation: its quantity is net of the sales returns, and the returns have cleared their share of the item already (13.2cd), so a part takes its share of what is left of the item
                 decimal baseTc = item.Tc, baseLc = item.Lc, baseGc = item.Gc; decimal? baseRc = item.Rc;
                 if (k.Dropship)
@@ -642,10 +643,11 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
                     ratio = left > 0m ? k.BaseQuantity / left : 1m;
                     baseTc -= so.Tc; baseLc -= so.Lc; baseGc -= so.Gc; baseRc = item.Rc is null ? null : item.Rc - so.Rc;
                 }
-                decimal tc = completes ? item.Tc - so.Tc : Math.Round(baseTc * ratio, 4, MidpointRounding.AwayFromZero);
-                decimal lc = completes ? item.Lc - so.Lc : Math.Round(baseLc * ratio, 4, MidpointRounding.AwayFromZero);
-                decimal gc = completes ? item.Gc - so.Gc : Math.Round(baseGc * ratio, gcScale, MidpointRounding.AwayFromZero);
-                decimal? rc = item.Rc is null ? null : completes ? item.Rc - so.Rc : Math.Round(baseRc!.Value * ratio, rcScale ?? 4, MidpointRounding.AwayFromZero);
+                decimal Keep(decimal whole, int scale) => returnedShare == 0m ? 0m : Math.Round(whole * returnedShare, scale, MidpointRounding.AwayFromZero);
+                decimal tc = completes ? item.Tc - so.Tc - Keep(item.Tc, 4) : Math.Round(baseTc * ratio, 4, MidpointRounding.AwayFromZero);
+                decimal lc = completes ? item.Lc - so.Lc - Keep(item.Lc, 4) : Math.Round(baseLc * ratio, 4, MidpointRounding.AwayFromZero);
+                decimal gc = completes ? item.Gc - so.Gc - Keep(item.Gc, gcScale) : Math.Round(baseGc * ratio, gcScale, MidpointRounding.AwayFromZero);
+                decimal? rc = item.Rc is null ? null : completes ? item.Rc - so.Rc - Keep(item.Rc.Value, rcScale ?? 4) : Math.Round(baseRc!.Value * ratio, rcScale ?? 4, MidpointRounding.AwayFromZero);
                 plan.Cleared[wanted[key]] = (so.Tc + tc, so.Lc + lc, so.Gc + gc, rc is null ? null : (so.Rc ?? 0m) + rc);
                 plan.Shares[k] = new Share(item, tc, lc, gc, rc);
             }
@@ -839,7 +841,9 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
     {
         var list = new List<ReceiptLine>();
         await using var cmd = tx.Command(
-            "select x.receipt_id, x.line_no, x.base_quantity, x.value_lc, h.stock_document_id, x.stock_document_line_no, h.receipt_date, x.stock_document_line_count, m2.base_quantity, m2.value_lc from core.purchase_receipt_line x join core.purchase_receipt h " +
+            "select x.receipt_id, x.line_no, x.base_quantity, x.value_lc, h.stock_document_id, x.stock_document_line_no, h.receipt_date, x.stock_document_line_count, m2.base_quantity, m2.value_lc, " +
+            "coalesce((select sum(rl.base_quantity) from core.purchase_return_line rl join core.purchase_return rh on rh.tenant_id = rl.tenant_id and rh.company_id = rl.company_id and rh.return_id = rl.return_id " +
+            "where rl.tenant_id = x.tenant_id and rl.company_id = x.company_id and rl.receipt_id = x.receipt_id and rl.receipt_line_no = x.line_no and rh.status = 'posted' and rh.reversal_of_return_id is null), 0) from core.purchase_receipt_line x join core.purchase_receipt h " +
             "on h.tenant_id = x.tenant_id and h.company_id = x.company_id and h.receipt_id = x.receipt_id left join core.stock_movement m2 on m2.tenant_id = x.tenant_id and m2.company_id = x.company_id and m2.stock_document_id = h.stock_document_id " +
             "and x.stock_document_line_count = 2 and m2.line_no = x.stock_document_line_no + 1 where x.tenant_id = @t and x.company_id = @c and x.purchase_order_id = @o and x.purchase_order_line_no = @n " +
             "and h.status = 'posted' and h.reversal_of_receipt_id is null order by h.chain_seq, x.line_no");
@@ -848,8 +852,8 @@ public sealed partial class PurchaseInvoiceCommands(NpgsqlDataSource source)
         while (await r.ReadAsync(ct))
             {
             // a line of two movements (the covered units and the rest) is matched through the second one, where the units that no invoice covered are
-            if (!r.IsDBNull(8)) list.Add(new ReceiptLine(r.GetGuid(0), r.GetInt32(1), r.GetDecimal(8), r.IsDBNull(9) ? null : r.GetDecimal(9), r.IsDBNull(4) ? null : r.GetGuid(4), r.GetInt32(5) + 1, DateOnly.FromDateTime(r.GetDateTime(6)), false, true));
-            else list.Add(new ReceiptLine(r.GetGuid(0), r.GetInt32(1), r.GetDecimal(2), r.IsDBNull(3) ? null : r.GetDecimal(3), r.IsDBNull(4) ? null : r.GetGuid(4), r.IsDBNull(5) ? null : r.GetInt32(5), DateOnly.FromDateTime(r.GetDateTime(6))));
+            if (!r.IsDBNull(8)) list.Add(new ReceiptLine(r.GetGuid(0), r.GetInt32(1), r.GetDecimal(8), r.IsDBNull(9) ? null : r.GetDecimal(9), r.IsDBNull(4) ? null : r.GetGuid(4), r.GetInt32(5) + 1, DateOnly.FromDateTime(r.GetDateTime(6)), false, true, Returned: r.GetDecimal(10)));
+            else list.Add(new ReceiptLine(r.GetGuid(0), r.GetInt32(1), r.GetDecimal(2), r.IsDBNull(3) ? null : r.GetDecimal(3), r.IsDBNull(4) ? null : r.GetGuid(4), r.IsDBNull(5) ? null : r.GetInt32(5), DateOnly.FromDateTime(r.GetDateTime(6)), Returned: r.GetDecimal(10)));
         }
         return list;
     }
