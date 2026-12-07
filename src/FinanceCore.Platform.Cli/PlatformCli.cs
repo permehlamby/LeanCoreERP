@@ -30,6 +30,7 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
           package keygen  --out <prefix> --key-id <id>
           package pack    --dir <country-packages/DK> --key <private.pem> --key-id <id> --out <directory>
           package verify  --archive <DK-0.4.1.tar> --trust <trust-set.json> [--purpose PRODUCTION|REHEARSAL|TEST]
+          package apply-core --tenant <code> --company <code> --dir <country-packages> --package <DK> --first-fiscal-year-start <yyyy-mm-dd>
           package apply-vat --tenant <code> --company <code> (--dir <country-packages> | --archive-dir <directory> --trust <trust-set.json>) --package <DK> --vat-id <DK12345678>
                           --filing-frequency <MONTHLY|QUARTERLY|HALF_YEARLY> --vat-profile <1-4> --first-fiscal-year-start <yyyy-MM-dd>
                           [--currency <DKK>] [--ec-list-frequency <MONTHLY|QUARTERLY>] [--correction-method <ADJUST_NEXT|SUPPLEMENTARY|REPLACEMENT>]
@@ -68,6 +69,7 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
                 case "package keygen": return PackageKeygen(options);
                 case "package pack": return PackagePack(options);
                 case "package verify": return PackageVerify(options);
+                case "package apply-core": return await PackageApplyCore(options, ct);
                 case "package apply-vat": return await PackageApplyVat(options, flags, ct);
                 case "package list-applied": return await PackageListApplied(options, ct);
                 case "anchors run": return await AnchorsRunCommand(options, ct);
@@ -177,6 +179,21 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
         await provisioner.AddExchangeRateAsync(tenantId, Opt(o, "type", "SPOT").ToUpperInvariant(), Req(o, "from").ToUpperInvariant(), Req(o, "to").ToUpperInvariant(),
             date, rate, ct);
         output.WriteLine($"rate {Req(o, "from").ToUpperInvariant()}/{Req(o, "to").ToUpperInvariant()} {rate.ToString(CultureInfo.InvariantCulture)} added for {Req(o, "date")}");
+        return 0;
+    }
+
+    private async Task<int> PackageApplyCore(Dictionary<string, string> o, CancellationToken ct)
+    {
+        CountryPackageApplier packages = applier ?? throw new UsageException("this command needs a database");
+        Guid tenantId = await provisioner.RequireTenantAsync(Req(o, "tenant"), ct);
+        CompanyInfo company = await provisioner.RequireCompanyAsync(tenantId, Req(o, "company"), ct);
+        PackageApplyResult result = await packages.ApplyCoreAsync(tenantId, company, Req(o, "dir"), Req(o, "package"),
+            new CorePackageInputs(ParseDate(Req(o, "first-fiscal-year-start"), "first-fiscal-year-start")), ct);
+        foreach (var group in result.Items.GroupBy(i => i.EntityType))
+            output.WriteLine($"{group.Key,-24} " + string.Join(", ", group.GroupBy(i => i.Action).Select(a => $"{a.Count()} {a.Key}")));
+        output.WriteLine($"package {result.PackageCode} {result.Version} ({result.State}) core content applied to {company.Code}: {result.Items.Count(i => i.Action == "CREATED")} created, {result.Items.Count(i => i.Action != "CREATED")} not changed");
+        output.WriteLine("NOT_BUILT: company settings of the package and the external code mappings (SAF-T) have no command yet");
+        if (result.State != "RELEASED") output.WriteLine("the package is not RELEASED: no PRODUCTION tenant accepts it (18, 6)");
         return 0;
     }
 

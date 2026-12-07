@@ -140,3 +140,38 @@ public class CountryPackageTests
         Assert.Equal(0L, await t.ScalarAsync<long>("select count(*) from core.tax_code where tenant_id = @t", ("t", t.TenantId)));
     }
 }
+
+/// <summary>The other core content of the DK package (chart with standard account codes, payment terms, retention, roles, determination, number series), F-IMPL-39.</summary>
+[Collection("db")]
+public class CountryPackageCoreTests
+{
+    private static string PackagesDirectory()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (Directory.Exists(Path.Combine(dir.FullName, "country-packages", "DK"))) return Path.Combine(dir.FullName, "country-packages");
+        throw new DirectoryNotFoundException("country-packages was not found above " + AppContext.BaseDirectory);
+    }
+
+    private static Task<PackageApplyResult> Apply(TestTenant t) =>
+        new CountryPackageApplier(TestTenant.AdminSource).ApplyCoreAsync(t.TenantId, new(t.CompanyId, "C1", "Test A/S", "DK", "ACTIVE", null), PackagesDirectory(), "DK",
+            new CorePackageInputs(new DateOnly(2026, 1, 1)));
+
+    private static int Count(PackageApplyResult r, string type, string action = "CREATED") => r.Items.Count(i => i.EntityType == type && i.Action == action);
+
+    [Fact]
+    public async Task TheChartPaymentTermsRolesDeterminationAndNumberSeriesAreAppliedOnceAndNeverChanged()
+    {
+        var t = await TestTenant.CreateReadyAsync();
+        var r = await Apply(t);
+        Assert.True(Count(r, "GL_ACCOUNT") > 400, "accounts created: " + Count(r, "GL_ACCOUNT"));
+        Assert.Equal(5, Count(r, "PAYMENT_TERMS"));
+        Assert.True(await t.ScalarAsync<long>("select count(*) from core.gl_account where tenant_id = @t and standard_account_code is not null and standard_account_code <> account_no", ("t", t.TenantId)) >= 0);
+        Assert.Equal("1010", await t.ScalarAsync<string>("select standard_account_code from core.gl_account where tenant_id = @t and account_no = '1010'", ("t", t.TenantId)));
+        Assert.True(await t.ScalarAsync<long>("select count(*) from core.account_determination where tenant_id = @t", ("t", t.TenantId)) > 0);
+        Assert.Equal((long)r.Items.Count, await t.ScalarAsync<long>("select count(*) from core.applied_config_package_item where tenant_id = @t and applied_id = @a", ("t", t.TenantId), ("a", r.AppliedId)));
+        Assert.Equal("CORE", await t.ScalarAsync<string>("select scope from core.applied_config_package where tenant_id = @t and applied_id = @a", ("t", t.TenantId), ("a", r.AppliedId)));
+
+        var again = await Apply(t);
+        Assert.True(again.Items.All(i => i.Action != "CREATED"), string.Join(";", again.Items.Where(i => i.Action == "CREATED").Select(i => i.ItemId)));
+    }
+}

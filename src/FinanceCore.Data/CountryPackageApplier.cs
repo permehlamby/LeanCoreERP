@@ -37,7 +37,7 @@ public sealed record AppliedPackageInfo(Guid AppliedId, string PackageCode, stri
 /// package of 07, 11.4 still carries (F-IMPL-39).
 /// A package whose state is not RELEASED is refused for a PRODUCTION tenant (18, 6: PACKAGE.NOT_RELEASED).
 /// </summary>
-public sealed class CountryPackageApplier(NpgsqlDataSource source)
+public sealed partial class CountryPackageApplier(NpgsqlDataSource source)
 {
     private const string Actor = PlatformProvisioner.Actor;
 

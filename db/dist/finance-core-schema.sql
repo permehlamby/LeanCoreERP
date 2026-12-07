@@ -1,4 +1,4 @@
--- Finance core schema, generated from db/migrations (0001_foundation.sql, 0002_platform_reference.sql, 0003_organisation.sql, 0004_calendar_and_numbers.sql, 0005_ledger.sql, 0006_security_and_integrity.sql, 0007_posting_period_lock.sql, 0008_migration_role_membership.sql, 0009_config_outbox_head.sql, 0010_document_lookup.sql, 0011_account_roles.sql, 0012_change_logs.sql, 0013_l2_guard.sql, 0014_open_items.sql, 0015_clearing.sql, 0016_open_item_status.sql, 0017_business_partner.sql, 0018_open_item_partner.sql, 0019_retention_rule.sql, 0020_document_legal_snapshot.sql, 0021_posting_reads_partner.sql, 0022_dimensions.sql, 0023_vat_configuration.sql, 0024_vat_determination_and_tax_lines.sql, 0025_vat_deduction_keys.sql, 0026_vat_returns_and_settlement.sql, 0027_tax_evidence.sql, 0028_applied_config_package.sql).
+-- Finance core schema, generated from db/migrations (0001_foundation.sql, 0002_platform_reference.sql, 0003_organisation.sql, 0004_calendar_and_numbers.sql, 0005_ledger.sql, 0006_security_and_integrity.sql, 0007_posting_period_lock.sql, 0008_migration_role_membership.sql, 0009_config_outbox_head.sql, 0010_document_lookup.sql, 0011_account_roles.sql, 0012_change_logs.sql, 0013_l2_guard.sql, 0014_open_items.sql, 0015_clearing.sql, 0016_open_item_status.sql, 0017_business_partner.sql, 0018_open_item_partner.sql, 0019_retention_rule.sql, 0020_document_legal_snapshot.sql, 0021_posting_reads_partner.sql, 0022_dimensions.sql, 0023_vat_configuration.sql, 0024_vat_determination_and_tax_lines.sql, 0025_vat_deduction_keys.sql, 0026_vat_returns_and_settlement.sql, 0027_tax_evidence.sql, 0028_applied_config_package.sql, 0029_closing.sql, 0030_event_feed.sql, 0031_signed_package_record.sql, 0032_migration_batches.sql, 0033_read_access_log.sql, 0034_migration_four_eyes.sql, 0035_inventory_master.sql, 0036_account_determination.sql, 0037_orders.sql, 0038_stock_ledger.sql, 0039_fulfilment.sql, 0040_stock_reversal.sql, 0041_returns.sql, 0042_sales_invoices.sql, 0043_sales_invoice_reversal.sql, 0044_clearing_tax_rows.sql, 0045_sales_credit_notes.sql, 0046_purchase_invoices.sql, 0047_purchase_invoice_cost_adjustment.sql, 0048_purchase_invoice_reversal.sql, 0049_invoice_issue_record.sql, 0050_consolidation_settings.sql, 0051_purchase_invoice_coverage.sql, 0052_group_chart.sql, 0053_account_group_mapping.sql, 0054_ic_order_link.sql, 0055_legacy_tax_summary.sql, 0056_search.sql, 0057_read_log_jobs.sql, 0058_extensions.sql, 0059_tracking_and_layers.sql, 0060_reservations_and_landed_costs.sql, 0061_receipt_supplier.sql, 0062_credit_note_invoice_per_line.sql, 0063_dropship_confirmation.sql, 0064_fulfilment_progress_views.sql, 0065_order_address_snapshot.sql, 0066_order_reservations.sql, 0067_purchase_invoice_dropship_link.sql, 0068_dropship_returns.sql, 0069_dropship_return_pair.sql, 0070_anchor_job.sql, 0071_legal_holds.sql, 0072_anonymisation_run.sql, 0073_partner_anonymisation.sql, 0074_data_subject_requests.sql, 0075_invoice_layer_adjustment.sql, 0076_einvoice_rule_set.sql, 0077_company_bank_account.sql, 0078_register_0075.sql, 0079_ic_delivery_link.sql, 0080_company_address_bank_holder.sql, 0081_stock_opening.sql, 0082_applied_package_core_scope.sql).
 -- Do not edit: change the numbered files and run db/tools/build-all.mjs.
 -- For an EMPTY database only. An existing database is brought up to date with financecore-platform db migrate (F-IMPL-32).
 
@@ -3797,4 +3797,4370 @@ end $$;
 
 insert into platform.schema_migration (version, description)
 values ('0028', 'the record of a package apply and its items')
+on conflict (version) do nothing;
+
+-- ==================== 0029_closing.sql ====================
+-- 0029 revaluation, year-end and anchors (05, 02 9.5): the closing command role, the lock function for chain heads (F-IMPL-13), chain_anchor and the three
+-- tables of a revaluation run. The closing role posts the REVALUATION, REVAL_REVERSAL and YEAR_END documents and, for year-end, changes the status of the
+-- closing period and the year with the period events. Hashes are computed by the application (ADR-211), SQL checks the links.
+
+-- ---------------------------------------------------------------------------------------------------------
+-- The closing command role. Like the clearing role it is not a member of cmd_post or cmd_period (their restrictive policies of 0006 would both apply).
+-- It moves the LEDGER head (its documents) and the PERIOD_EVENT head (year-end), and locks the other heads through core.lock_chain_heads.
+-- ---------------------------------------------------------------------------------------------------------
+do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'cmd_closing') then
+        create role cmd_closing nologin;
+    end if;
+end $$;
+grant cmd_closing to core_app;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'postgres') then
+        grant cmd_closing to postgres;
+    end if;
+end $$;
+grant usage on schema platform, core to cmd_closing;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- The status guard of 0006 read new.period_no also for fiscal_year, which has no such column, so no status change of a year could ever pass
+-- (found when year-end:close first changed one). Same checks, with the period_no test only on fiscal_period.
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.guard_period_status() returns trigger language plpgsql as $$
+declare ev core.period_event%rowtype; latest bigint;
+begin
+    if tg_table_name = 'fiscal_period' then
+        if (to_jsonb(new) - array['status', 'last_event_id']) is distinct from (to_jsonb(old) - array['status', 'last_event_id']) then
+            raise exception 'fiscal_period: an L1 column cannot change' using errcode = '23000';
+        end if;
+    else
+        if (to_jsonb(new) - array['status', 'last_event_id', 'year_end_document_id'])
+           is distinct from (to_jsonb(old) - array['status', 'last_event_id', 'year_end_document_id']) then
+            raise exception 'fiscal_year: an L1 column cannot change' using errcode = '23000';
+        end if;
+    end if;
+    if new.status is distinct from old.status or new.last_event_id is distinct from old.last_event_id then
+        select * into ev from core.period_event where tenant_id = new.tenant_id and event_id = new.last_event_id;
+        if not found then
+            raise exception '%: status change without a period_event', tg_table_name using errcode = '23000';
+        end if;
+        select max(event_seq) into latest from core.period_event where tenant_id = new.tenant_id and company_id = new.company_id;
+        if ev.company_id <> new.company_id or ev.fiscal_year <> new.fiscal_year or ev.to_status <> new.status or ev.event_seq <> latest then
+            raise exception '%: the period_event does not match the status change', tg_table_name using errcode = '23000';
+        end if;
+        if tg_table_name = 'fiscal_period' then
+            if ev.period_no is distinct from (to_jsonb(new) ->> 'period_no')::int then
+                raise exception 'fiscal_period: the period_event does not match the status change' using errcode = '23000';
+            end if;
+        end if;
+    end if;
+    return new;
+end $$;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- chain_anchor (02, 9.5)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.chain_anchor (
+    tenant_id        uuid not null,
+    anchor_id        uuid not null default gen_random_uuid(),
+    company_id       uuid not null,
+    chain_type       core.code not null check (chain_type in ('LEDGER', 'CLEARING', 'PERIOD_EVENT', 'VAT_RETURN', 'STOCK', 'FULFILMENT')),
+    scope_key        varchar(50) not null,
+    chain_seq        bigint not null check (chain_seq >= 0),
+    row_hash         core.hash32 not null,
+    anchored_at      timestamptz not null,
+    anchor_digest    core.hash32 not null,
+    anchor_state     core.code not null default 'PENDING' check (anchor_state in ('PENDING', 'STAMPED')),   -- S
+    timestamp_token  bytea,                                                                                  -- S
+    tsa_id           varchar(100),                                                                           -- S
+    stamped_at       timestamptz,                                                                            -- S
+    anchor_ref       varchar(200),                                                                           -- S
+    primary key (tenant_id, anchor_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    check ((anchor_state = 'STAMPED') = (timestamp_token is not null and tsa_id is not null and stamped_at is not null))
+);
+create index if not exists chain_anchor_chain on core.chain_anchor (tenant_id, company_id, chain_type, scope_key, chain_seq);
+
+-- The S columns change once, PENDING to STAMPED, and nothing else changes (02, 10). No role has the update grant yet: the job that stamps comes later.
+create or replace function core.guard_chain_anchor() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'DELETE' then
+        raise exception 'core.chain_anchor has no hard delete (ADR-073)' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - array['anchor_state', 'timestamp_token', 'tsa_id', 'stamped_at', 'anchor_ref'])
+       is distinct from (to_jsonb(old) - array['anchor_state', 'timestamp_token', 'tsa_id', 'stamped_at', 'anchor_ref']) then
+        raise exception 'chain_anchor: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if not (old.anchor_state = 'PENDING' and new.anchor_state = 'STAMPED') then
+        raise exception 'chain_anchor: the state changes once, from PENDING to STAMPED' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists chain_anchor_guard on core.chain_anchor;
+create trigger chain_anchor_guard before update or delete on core.chain_anchor
+    for each row execute function core.guard_chain_anchor();
+drop trigger if exists chain_anchor_no_truncate on core.chain_anchor;
+create trigger chain_anchor_no_truncate before truncate on core.chain_anchor
+    for each statement execute function core.reject_delete();
+
+-- ---------------------------------------------------------------------------------------------------------
+-- revaluation_run, revaluation_run_rate, revaluation_run_item (05, 3.5)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.revaluation_run (
+    tenant_id            uuid not null,
+    company_id           uuid not null,
+    run_id               uuid not null default gen_random_uuid(),
+    fiscal_year          int not null,
+    fiscal_period        int not null,
+    valuation_date       date not null,
+    run_no               int not null check (run_no >= 1),
+    supersedes_run_id    uuid,
+    status               core.code not null default 'ACTIVE' check (status in ('ACTIVE', 'SUPERSEDED')),   -- S
+    superseded_by_run_id uuid,                                                                             -- S
+    document_id          uuid,
+    reversal_document_id uuid,
+    item_count           int not null check (item_count >= 0),
+    items_digest         core.hash32 not null,
+    run_at               timestamptz not null,
+    run_by               varchar(100) not null,
+    correlation_id       varchar(100) not null,
+    idempotency_key      varchar(100) not null,
+    primary key (tenant_id, company_id, run_id),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, company_id, fiscal_year, fiscal_period) references core.fiscal_period (tenant_id, company_id, fiscal_year, period_no),
+    foreign key (tenant_id, company_id, document_id) references core.journal_document (tenant_id, company_id, document_id),
+    foreign key (tenant_id, company_id, reversal_document_id) references core.journal_document (tenant_id, company_id, document_id),
+    foreign key (tenant_id, company_id, supersedes_run_id) references core.revaluation_run (tenant_id, company_id, run_id),
+    -- The old run is set SUPERSEDED before the new row exists (05, 3.6, step 0), so this key is checked at commit
+    foreign key (tenant_id, company_id, superseded_by_run_id) references core.revaluation_run (tenant_id, company_id, run_id) deferrable initially deferred,
+    check ((status = 'SUPERSEDED') = (superseded_by_run_id is not null)),
+    check ((document_id is null) = (reversal_document_id is null))
+);
+create unique index if not exists revaluation_run_active on core.revaluation_run (tenant_id, company_id, fiscal_year, fiscal_period) where status = 'ACTIVE';
+
+create table if not exists core.revaluation_run_rate (
+    tenant_id     uuid not null,
+    company_id    uuid not null,
+    run_id        uuid not null,
+    from_currency char(3) not null references platform.ref_currency (currency_code),
+    to_currency   char(3) not null references platform.ref_currency (currency_code),
+    rate          core.rate not null check (rate > 0),
+    rate_date     date not null,
+    primary key (tenant_id, company_id, run_id, from_currency, to_currency),
+    foreign key (tenant_id, company_id, run_id) references core.revaluation_run (tenant_id, company_id, run_id)
+);
+
+create table if not exists core.revaluation_run_item (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    run_id                 uuid not null,
+    item_no                int not null check (item_no >= 1),
+    basis_type             core.code not null check (basis_type in ('OPEN_ITEM', 'ACCOUNT_BALANCE')),
+    account_id             uuid not null,
+    partner_id             uuid,
+    ic_counterpart_company_id uuid,
+    currency_tc            char(3) not null references platform.ref_currency (currency_code),
+    open_item_document_id  uuid,
+    open_item_line_no      int,
+    remaining_tc           core.amt not null,
+    carried_lc             core.amt not null,
+    carried_gc             core.amt not null,
+    carried_rc             core.amt,
+    revalued_lc            core.amt not null,
+    revalued_gc            core.amt not null,
+    revalued_rc            core.amt,
+    adjustment_lc          core.amt not null,
+    adjustment_gc          core.amt not null,
+    adjustment_rc          core.amt,
+    adjustment_line_no     int,
+    primary key (tenant_id, company_id, run_id, item_no),
+    foreign key (tenant_id, company_id, run_id) references core.revaluation_run (tenant_id, company_id, run_id),
+    foreign key (tenant_id, company_id, account_id) references core.gl_account (tenant_id, company_id, account_id),
+    check ((basis_type = 'OPEN_ITEM') = (open_item_document_id is not null)),
+    check ((open_item_document_id is null) = (open_item_line_no is null))
+);
+create index if not exists revaluation_run_item_open_item on core.revaluation_run_item (tenant_id, company_id, open_item_document_id, open_item_line_no);
+create index if not exists revaluation_run_item_partner on core.revaluation_run_item (tenant_id, company_id, partner_id, run_id);
+
+-- S columns of a run (05, 6): ACTIVE to SUPERSEDED once, with the id of the new run. Nothing else changes.
+create or replace function core.guard_revaluation_run() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - array['status', 'superseded_by_run_id']) is distinct from (to_jsonb(old) - array['status', 'superseded_by_run_id']) then
+        raise exception 'revaluation_run: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if not (old.status = 'ACTIVE' and new.status = 'SUPERSEDED') then
+        raise exception 'revaluation_run: the status changes once, from ACTIVE to SUPERSEDED' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists revaluation_run_guard on core.revaluation_run;
+create trigger revaluation_run_guard before update on core.revaluation_run
+    for each row execute function core.guard_revaluation_run();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['chain_anchor', 'revaluation_run', 'revaluation_run_rate', 'revaluation_run_item'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_closing', t);
+    end loop;
+    foreach t in array array['revaluation_run', 'revaluation_run_rate', 'revaluation_run_item'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['revaluation_run_rate', 'revaluation_run_item'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Grants. The closing role: documents, lines, dimensions, snapshot, number, LEDGER and PERIOD_EVENT heads, period events, the period and year
+-- status, anchors, the run tables. The period role writes anchor requests at a hard-close.
+-- ---------------------------------------------------------------------------------------------------------
+grant select on all tables in schema core to cmd_closing;
+grant select on all tables in schema platform to cmd_closing;
+revoke all on core.business_partner_pii from cmd_closing;   -- the closing role posts no partner document (F-IMPL-32)
+grant insert on core.journal_document, core.journal_line, core.journal_line_dimension, core.document_legal_snapshot, core.command_log,
+      core.command_log_result, core.outbox_event, core.chain_head, core.period_event, core.chain_anchor,
+      core.revaluation_run, core.revaluation_run_rate, core.revaluation_run_item to cmd_closing;
+grant update (status, reversed_by_document_id) on core.journal_document to cmd_closing;
+grant update (last_number, updated_at) on core.number_range_counter to cmd_closing;
+grant update (last_seq, last_hash, hash_version, updated_at) on core.chain_head to cmd_closing;
+grant update (last_position) on core.outbox_head to cmd_closing;
+grant update (status, last_event_id) on core.fiscal_period to cmd_closing;
+grant update (status, year_end_document_id, last_event_id) on core.fiscal_year to cmd_closing;
+grant update (status, superseded_by_run_id) on core.revaluation_run to cmd_closing;
+grant update (first_used_at) on core.exchange_rate to cmd_closing;   -- a closing rate that a run used never changes (ADR-019)
+grant insert on core.chain_anchor to cmd_period;
+
+drop policy if exists chain_head_closing on core.chain_head;
+create policy chain_head_closing on core.chain_head as restrictive for update to cmd_closing
+    using (chain_type in ('LEDGER', 'PERIOD_EVENT')) with check (chain_type in ('LEDGER', 'PERIOD_EVENT'));
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Locking the heads that a command does not move (F-IMPL-13, decided 2026-11-11: a read-only lock function). A command role may lock
+-- only its own chain (0006), so hard-close and year-end take the LEDGER and CLEARING heads through these functions. They lock and return
+-- nothing and are owned by the migration role, so the restrictive policies do not apply inside them. They read the tenant of the transaction.
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.lock_chain_heads(p_company_id uuid) returns void language plpgsql security definer set search_path = core, pg_temp as $$
+begin
+    -- 04, 6.3: LEDGER, then CLEARING. A company without a head has nothing to lock.
+    perform 1 from core.chain_head h
+     where h.tenant_id = core.current_tenant_id() and h.company_id = p_company_id and h.chain_type = 'LEDGER'
+     order by h.scope_key for update;
+    perform 1 from core.chain_head h
+     where h.tenant_id = core.current_tenant_id() and h.company_id = p_company_id and h.chain_type = 'CLEARING'
+     order by h.scope_key for update;
+end $$;
+
+create or replace function core.lock_anchor_heads(p_company_id uuid) returns void language plpgsql security definer set search_path = core, pg_temp as $$
+begin
+    -- after the PERIOD_EVENT head: the heads that anchors read, in share mode (02, 9.5)
+    perform 1 from core.chain_head h
+     where h.tenant_id = core.current_tenant_id() and h.company_id = p_company_id and h.chain_type in ('VAT_RETURN', 'STOCK', 'FULFILMENT')
+     order by h.chain_type, h.scope_key for share;
+end $$;
+
+revoke all on function core.lock_chain_heads(uuid), core.lock_anchor_heads(uuid) from public;
+grant execute on function core.lock_chain_heads(uuid), core.lock_anchor_heads(uuid) to cmd_period, cmd_closing;
+
+insert into platform.schema_migration (version, description)
+values ('0029', 'revaluation, year-end and anchors: the closing role, the head lock functions, chain_anchor and the revaluation run tables')
+on conflict (version) do nothing;
+
+-- ==================== 0030_event_feed.sql ====================
+-- 0030 the event feed (15, 3.1, 3.3, 3.4, 5): app registrations, their subscriptions, their consumer offsets, the settings of the purge and the purge mark.
+-- The registry is configuration (cmd_config writes it, with master_change_log rows and audit events). An offset moves forward by an ack and backward only by
+-- the rewind command. The purge of app events is a job of the retention role (15, 5.4). Namespaces and extension attributes (15, 3.2, 3.5) are not built.
+
+alter table core.tenant_setting add column if not exists outbox_app_event_retention_days int not null default 30 check (outbox_app_event_retention_days >= 1);
+alter table core.tenant_setting add column if not exists outbox_consumer_max_lag_days int not null default 90 check (outbox_consumer_max_lag_days >= 1);
+
+create table if not exists core.app_registration (
+    tenant_id     uuid not null,
+    app_id        uuid not null default gen_random_uuid(),
+    app_code      core.code not null,
+    name          varchar(100) not null,
+    active        boolean not null default true,
+    company_scope jsonb,                                  -- null = all companies, else a list of company ids
+    row_version   int not null default 1,
+    created_at    timestamptz not null default now(),
+    primary key (tenant_id, app_id),
+    unique (tenant_id, app_code),
+    foreign key (tenant_id) references platform.tenant (tenant_id),
+    check (company_scope is null or jsonb_typeof(company_scope) = 'array'),
+    check (app_code = lower(app_code) and app_code <> 'core')
+);
+
+create table if not exists core.app_event_subscription (
+    tenant_id  uuid not null,
+    app_id     uuid not null,
+    event_type varchar(100) not null,                     -- an exact type or a family ending in .*
+    primary key (tenant_id, app_id, event_type),
+    foreign key (tenant_id, app_id) references core.app_registration (tenant_id, app_id)
+);
+
+create table if not exists core.app_consumer_offset (
+    tenant_id     uuid not null,
+    app_id        uuid not null,
+    consumer_id   core.code not null,
+    last_position bigint not null check (last_position >= 0),      -- S
+    updated_at    timestamptz not null default now(),
+    primary key (tenant_id, app_id, consumer_id),
+    foreign key (tenant_id, app_id) references core.app_registration (tenant_id, app_id)
+);
+
+-- What the purge has removed: a consumer whose position lies below it has missed events and must resynchronise (15, 5.4, EVENT.POSITION_EXPIRED).
+create table if not exists core.outbox_purge_state (
+    tenant_id     uuid not null,
+    purged_through bigint not null check (purged_through >= 0),
+    purged_at     timestamptz not null default now(),
+    primary key (tenant_id),
+    foreign key (tenant_id) references platform.tenant (tenant_id)
+);
+
+create or replace function core.guard_app_registration() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - array['name', 'active', 'company_scope', 'row_version']) is distinct from (to_jsonb(old) - array['name', 'active', 'company_scope', 'row_version']) then
+        raise exception 'app_registration: the code and the identity of an app never change' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists app_registration_guard on core.app_registration;
+create trigger app_registration_guard before update on core.app_registration
+    for each row execute function core.guard_app_registration();
+
+-- An offset moves forward. A move backward is allowed only inside the rewind command, which says so for its transaction (a backstop, not an access rule).
+create or replace function core.guard_app_consumer_offset() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - array['last_position', 'updated_at']) is distinct from (to_jsonb(old) - array['last_position', 'updated_at']) then
+        raise exception 'app_consumer_offset: the key never changes' using errcode = '23000';
+    end if;
+    if new.last_position < old.last_position and coalesce(current_setting('app.allow_rewind', true), '') <> 'on' then
+        raise exception 'app_consumer_offset: an offset moves forward, a rewind is its own command' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists app_consumer_offset_guard on core.app_consumer_offset;
+create trigger app_consumer_offset_guard before update on core.app_consumer_offset
+    for each row execute function core.guard_app_consumer_offset();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['app_registration', 'app_event_subscription', 'app_consumer_offset', 'outbox_purge_state'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_closing, cmd_retention', t);
+    end loop;
+    foreach t in array array['app_registration', 'app_consumer_offset', 'outbox_purge_state'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+end $$;
+
+-- The configuration role writes the registry and the offsets (an ack and a rewind are configuration of the consumer, not ledger writes). A subscription set is
+-- replaced as a whole, so the subscription rows may be deleted. The retention role writes the purge mark.
+grant insert on core.app_registration, core.app_event_subscription, core.app_consumer_offset to cmd_config;
+grant update (name, active, company_scope, row_version) on core.app_registration to cmd_config;
+grant update (last_position, updated_at) on core.app_consumer_offset to cmd_config;
+grant delete on core.app_event_subscription to cmd_config;
+grant insert, update on core.outbox_purge_state to cmd_retention;
+grant select on core.tenant_setting to cmd_retention;
+
+insert into platform.schema_migration (version, description)
+values ('0030', 'the event feed: apps, subscriptions, consumer offsets, the purge settings and mark')
+on conflict (version) do nothing;
+
+-- ==================== 0031_signed_package_record.sql ====================
+-- 0031 The record of a package apply keeps what proves where the package came from (20, 11, ADR-217): the SHA-256 of the signed archive, the id of the key that
+-- signed it and the SHA-256 of the signing manifest. Null for an apply from a directory, which only a non-PRODUCTION tenant accepts.
+
+alter table core.applied_config_package add column if not exists archive_sha256 varchar(64);
+alter table core.applied_config_package add column if not exists signer_key_id varchar(100);
+alter table core.applied_config_package add column if not exists signing_manifest_sha256 varchar(64);
+
+insert into platform.schema_migration (version, description)
+values ('0031', 'the archive digest, the signer key and the signing manifest digest in the record of a package apply')
+on conflict (version) do nothing;
+
+-- ==================== 0032_migration_batches.sql ====================
+-- 0032 migration batches (13): the batch, its control totals, its staged records, its reconciliation runs and its commit chunks, the migration command role and the
+-- link from a document to its batch. First slice: the opening balances and the open items of the general ledger. History, stock, orders and the legacy tax summary
+-- are not built and have no table here (legacy_id_map and legacy_tax_summary come with them).
+
+do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'cmd_migration') then
+        create role cmd_migration nologin;
+    end if;
+end $$;
+grant cmd_migration to core_app;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'postgres') then
+        grant cmd_migration to postgres;
+    end if;
+end $$;
+grant usage on schema platform, core to cmd_migration;
+
+alter table core.tenant_setting add column if not exists migration_commit_chunk_documents int not null default 20000 check (migration_commit_chunk_documents >= 1);
+alter table core.tenant_setting add column if not exists migration_document_max_lines int not null default 5000 check (migration_document_max_lines >= 2);
+
+create table if not exists core.migration_batch (
+    tenant_id           uuid not null,
+    batch_id            uuid not null default gen_random_uuid(),
+    company_id          uuid not null,
+    cutover_date        date not null,
+    source_system       core.code not null,
+    status              core.code not null default 'OPEN'
+                        check (status in ('OPEN', 'VALIDATED', 'RECONCILED', 'COMMITTING', 'COMMITTED', 'SEALED', 'ABORTED', 'ROLLED_BACK')),   -- S
+    opened_by           varchar(100) not null,
+    opened_at           timestamptz not null default now(),
+    committed_at        timestamptz,                  -- S
+    committed_by        varchar(100),                 -- S
+    sealed_at           timestamptz,                  -- S
+    sealed_by           varchar(100),                 -- S
+    accepted_reconciliation_id uuid,                  -- S
+    correlation_id      varchar(100) not null,
+    idempotency_key     varchar(100) not null,
+    row_version         int not null default 1,
+    primary key (tenant_id, batch_id),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id)
+);
+-- one batch per company that is not ABORTED and not ROLLED_BACK (D6)
+create unique index if not exists migration_batch_active on core.migration_batch (tenant_id, company_id) where status not in ('ABORTED', 'ROLLED_BACK');
+
+create table if not exists core.migration_control_total (
+    tenant_id     uuid not null,
+    batch_id      uuid not null,
+    control_no    int not null check (control_no >= 1),
+    control_kind  core.code not null check (control_kind in ('TB_BY_ACCOUNT', 'PL_YTD_BY_ACCOUNT', 'HISTORY_PL_BY_PERIOD_ACCOUNT', 'OPEN_ITEMS_BY_ACCOUNT', 'STOCK_VALUE_BY_ACCOUNT',
+                                                           'STOCK_QTY_BY_ITEM', 'OPEN_ORDER_LINES', 'DELIVERED_NOT_INVOICED', 'RECEIVED_NOT_INVOICED')),
+    key_1         varchar(100),
+    key_2         varchar(100),
+    amount_lc     core.amt,
+    amount_gc     core.amt,
+    amount_rc     core.amt,
+    source_report_ref varchar(200),
+    declared_at   timestamptz not null default now(),
+    declared_by   varchar(100) not null,
+    primary key (tenant_id, batch_id, control_no),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id)
+);
+
+create table if not exists core.migration_record (
+    tenant_id      uuid not null,
+    batch_id       uuid not null,
+    record_no      bigint not null check (record_no >= 1),
+    record_type    core.code not null,
+    legacy_ref     varchar(100) not null,
+    payload        jsonb not null,
+    payload_digest core.hash32 not null,
+    status         core.code not null check (status in ('RECEIVED', 'VALID', 'INVALID')),
+    errors         jsonb,
+    received_at    timestamptz not null default now(),
+    received_by    varchar(100) not null,
+    superseded     boolean not null default false,        -- S
+    primary key (tenant_id, batch_id, record_no),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id)
+);
+create index if not exists migration_record_ref on core.migration_record (tenant_id, batch_id, record_type, legacy_ref, record_no);
+
+create table if not exists core.migration_reconciliation (
+    tenant_id         uuid not null,
+    batch_id          uuid not null,
+    reconciliation_id uuid not null,
+    check_no          int not null check (check_no >= 1),
+    check_code        core.code not null,
+    key               varchar(100),
+    declared_lc       core.amt, declared_gc core.amt, declared_rc core.amt,
+    computed_lc       core.amt, computed_gc core.amt, computed_rc core.amt,
+    difference_lc     core.amt, difference_gc core.amt, difference_rc core.amt,
+    result            core.code not null check (result in ('PASS', 'FAIL', 'WARNING')),
+    detail            varchar(500),
+    run_at            timestamptz not null default now(),
+    run_by            varchar(100) not null,
+    primary key (tenant_id, batch_id, reconciliation_id, check_no),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id)
+);
+
+create table if not exists core.migration_commit_chunk (
+    tenant_id      uuid not null,
+    batch_id       uuid not null,
+    chunk_no       int not null check (chunk_no >= 1),
+    area           core.code not null check (area in ('HISTORY', 'OPENING_GL', 'OPEN_ITEMS', 'STOCK', 'ORDERS', 'FULFILMENT', 'RESERVATIONS', 'LEGACY_TAX')),
+    document_count int not null default 0,
+    status         core.code not null default 'PENDING' check (status in ('PENDING', 'DONE', 'FAILED')),   -- S
+    failure_codes  varchar(500),
+    started_at     timestamptz,
+    completed_at   timestamptz,
+    primary key (tenant_id, batch_id, chunk_no),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id)
+);
+
+-- A migration document knows its batch, and only a migration document does (02, 3, X5).
+do $$ begin
+    if not exists (select 1 from pg_constraint where conname = 'journal_document_migration_batch_fk') then
+        alter table core.journal_document add constraint journal_document_migration_batch_fk
+            foreign key (tenant_id, migration_batch_id) references core.migration_batch (tenant_id, batch_id);
+        alter table core.journal_document add constraint journal_document_migration_origin_check
+            check ((origin = 'MIGRATION') = (migration_batch_id is not null));
+    end if;
+end $$;
+
+-- The S columns of a batch move forward along the statuses of 13, 3.1. Nothing else changes.
+create or replace function core.guard_migration_batch() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - array['status', 'committed_at', 'committed_by', 'sealed_at', 'sealed_by', 'accepted_reconciliation_id', 'row_version'])
+       is distinct from (to_jsonb(old) - array['status', 'committed_at', 'committed_by', 'sealed_at', 'sealed_by', 'accepted_reconciliation_id', 'row_version']) then
+        raise exception 'migration_batch: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if new.status is distinct from old.status and not (
+        (old.status = 'OPEN' and new.status in ('VALIDATED', 'RECONCILED', 'ABORTED')) or
+        (old.status = 'VALIDATED' and new.status in ('OPEN', 'RECONCILED', 'ABORTED')) or
+        (old.status = 'RECONCILED' and new.status in ('OPEN', 'VALIDATED', 'COMMITTING', 'ABORTED')) or
+        (old.status = 'COMMITTING' and new.status in ('COMMITTED', 'ABORTED', 'ROLLED_BACK')) or
+        (old.status = 'COMMITTED' and new.status in ('SEALED', 'ROLLED_BACK'))) then
+        raise exception 'migration_batch: the status cannot change from % to %', old.status, new.status using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists migration_batch_guard on core.migration_batch;
+create trigger migration_batch_guard before update on core.migration_batch
+    for each row execute function core.guard_migration_batch();
+
+-- A staged record is replaced by a later one of the same type and legacy_ref: only the S column superseded changes.
+create or replace function core.guard_migration_record() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'superseded') is distinct from (to_jsonb(old) - 'superseded') or (old.superseded and not new.superseded) then
+        raise exception 'migration_record: only superseded changes, and only to true' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists migration_record_guard on core.migration_record;
+create trigger migration_record_guard before update on core.migration_record
+    for each row execute function core.guard_migration_record();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['migration_batch', 'migration_control_total', 'migration_record', 'migration_reconciliation', 'migration_commit_chunk'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_closing, cmd_retention, cmd_migration', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['migration_control_total', 'migration_reconciliation'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+end $$;
+
+-- The migration role: its own tables, documents with their lines and open item rows, the number, the LEDGER head, the outbox and the anchor requests.
+grant select on all tables in schema core to cmd_migration;
+grant select on all tables in schema platform to cmd_migration;
+revoke all on core.business_partner_pii from cmd_migration;
+grant insert on core.migration_batch, core.migration_control_total, core.migration_record, core.migration_reconciliation, core.migration_commit_chunk,
+      core.journal_document, core.journal_line, core.journal_line_open_item, core.document_legal_snapshot, core.command_log, core.command_log_result,
+      core.outbox_event, core.chain_head, core.chain_anchor to cmd_migration;
+grant update (status, committed_at, committed_by, sealed_at, sealed_by, accepted_reconciliation_id, row_version) on core.migration_batch to cmd_migration;
+grant update (superseded) on core.migration_record to cmd_migration;
+grant update (status, failure_codes, document_count, started_at, completed_at) on core.migration_commit_chunk to cmd_migration;
+grant update (last_number, updated_at) on core.number_range_counter to cmd_migration;
+grant update (last_seq, last_hash, hash_version, updated_at) on core.chain_head to cmd_migration;
+grant update (last_position) on core.outbox_head to cmd_migration;
+grant update (last_event_id) on core.fiscal_period, core.fiscal_year to cmd_migration;   -- a share lock on the period rows needs one column (0007)
+
+drop policy if exists chain_head_migration on core.chain_head;
+create policy chain_head_migration on core.chain_head as restrictive for update to cmd_migration
+    using (chain_type = 'LEDGER') with check (chain_type = 'LEDGER');
+
+insert into platform.schema_migration (version, description)
+values ('0032', 'migration batches: batch, control totals, staged records, reconciliation, commit chunks, the migration role')
+on conflict (version) do nothing;
+
+-- ==================== 0033_read_access_log.sql ====================
+-- 0033 read_access_log (09, 5.2): the log of the reads that return personal data. Insert-only, written in the transaction of the read by the read role,
+-- so a response is never returned without its log row. It holds only ids, so the anonymisation of a partner does not touch it. It is not part of a hash chain
+-- (operational audit) and a read writes no outbox event (A6). The one DELETE the system performs on it is the retention job's (12, 4.6), under cmd_retention.
+-- Not here: the setting read_log_retention_days (Q6) and the job that purges and that writes access.summary, the search column of 2.4.1.
+
+create table if not exists core.read_access_log (
+    tenant_id      uuid not null references platform.tenant (tenant_id),
+    read_id        uuid not null default gen_random_uuid(),
+    read_at        timestamptz not null default now(),
+    actor          varchar(100) not null,
+    operation      core.code not null,
+    company_id     uuid,
+    partner_id     uuid,
+    partner_count  int check (partner_count >= 0),
+    export_job_id  uuid,
+    document_id    uuid,
+    field_group    core.code not null check (field_group in (
+        'PII_IDENTITY', 'PII_ADDRESS', 'PII_CONTACT', 'PII_BANK', 'PII_TAX_ID', 'PII_CREDIT', 'ORDER_ADDRESS', 'SEARCH', 'PII_EXTENSION', 'LEGAL_SNAPSHOT')),
+    purpose_code   core.code,
+    correlation_id varchar(100) not null,
+    result_position int check (result_position >= 1),
+    primary key (tenant_id, read_id),
+    -- an export job logs one row per job and field group, never per partner (5.2): no partner, a partner count, no result position
+    check (export_job_id is null or (partner_id is null and partner_count is not null and result_position is null)),
+    check (partner_count is null or export_job_id is not null),
+    -- the legal snapshot of a document names the document
+    check ((field_group = 'LEGAL_SNAPSHOT') = (document_id is not null))
+);
+create index if not exists read_access_log_partner on core.read_access_log (tenant_id, partner_id, read_at);
+create index if not exists read_access_log_actor on core.read_access_log (tenant_id, actor, read_at);
+create index if not exists read_access_log_export on core.read_access_log (tenant_id, export_job_id);
+
+alter table core.read_access_log enable row level security;
+alter table core.read_access_log force row level security;
+do $$ begin
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = 'read_access_log' and policyname = 'tenant_isolation') then
+        create policy tenant_isolation on core.read_access_log
+            using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id());
+    end if;
+end $$;
+revoke all on core.read_access_log from public;
+grant select, insert on core.read_access_log to cmd_read;
+grant select, delete on core.read_access_log to cmd_retention;
+
+create or replace function core.guard_read_access_log() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'DELETE' and pg_has_role(current_user, 'cmd_retention', 'member') then
+        return old;
+    end if;
+    raise exception 'core.read_access_log is insert-only: % is not allowed', tg_op using errcode = '23000';
+end $$;
+drop trigger if exists read_access_log_guard on core.read_access_log;
+create trigger read_access_log_guard before update or delete on core.read_access_log
+    for each row execute function core.guard_read_access_log();
+drop trigger if exists read_access_log_no_truncate on core.read_access_log;
+create trigger read_access_log_no_truncate before truncate on core.read_access_log
+    for each statement execute function core.reject_change();
+
+insert into platform.schema_migration (version, description)
+values ('0033', 'read_access_log: the insert-only log of reads of personal data')
+on conflict (version) do nothing;
+
+-- ==================== 0034_migration_four_eyes.sql ====================
+-- 0034 migration batches, second slice (13): the four-eyes request and approval of commit and seal in a PRODUCTION tenant (13, 3.1, 7, Q13), and what the rollback needs.
+-- The rollback reverses the documents of a batch as the clearing role (a document with open items is reversed together with the automatic clearing of its mirror, 03, 5.7),
+-- so that role gets no new grant: it already inserts documents, lines, open item rows and clearings, and it reads the migration tables (0032).
+
+alter table core.migration_batch
+    add column if not exists commit_requested_by  varchar(100),
+    add column if not exists commit_requested_at  timestamptz,
+    add column if not exists commit_approved_by   varchar(100),
+    add column if not exists commit_approved_at   timestamptz,
+    add column if not exists seal_requested_by    varchar(100),
+    add column if not exists seal_requested_at    timestamptz,
+    add column if not exists seal_approved_by     varchar(100),
+    add column if not exists seal_approved_at     timestamptz;
+
+do $$ begin
+    if not exists (select 1 from pg_constraint where conname = 'migration_batch_four_eyes_check') then
+        alter table core.migration_batch add constraint migration_batch_four_eyes_check check (
+            (commit_approved_by is null or (commit_requested_by is not null and commit_approved_by <> commit_requested_by)) and
+            (seal_approved_by is null or (seal_requested_by is not null and seal_approved_by <> seal_requested_by)));
+    end if;
+end $$;
+
+grant update (commit_requested_by, commit_requested_at, commit_approved_by, commit_approved_at,
+              seal_requested_by, seal_requested_at, seal_approved_by, seal_approved_at) on core.migration_batch to cmd_migration;
+
+-- The S columns of a batch: the status, the commit and seal marks and, new here, the four-eyes columns (13, 3.1).
+create or replace function core.guard_migration_batch() returns trigger language plpgsql as $$
+declare
+    s constant text[] := array['status', 'committed_at', 'committed_by', 'sealed_at', 'sealed_by', 'accepted_reconciliation_id', 'row_version',
+                               'commit_requested_by', 'commit_requested_at', 'commit_approved_by', 'commit_approved_at',
+                               'seal_requested_by', 'seal_requested_at', 'seal_approved_by', 'seal_approved_at'];
+begin
+    if (to_jsonb(new) - s) is distinct from (to_jsonb(old) - s) then
+        raise exception 'migration_batch: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if new.status is distinct from old.status and not (
+        (old.status = 'OPEN' and new.status in ('VALIDATED', 'RECONCILED', 'ABORTED')) or
+        (old.status = 'VALIDATED' and new.status in ('OPEN', 'RECONCILED', 'ABORTED')) or
+        (old.status = 'RECONCILED' and new.status in ('OPEN', 'VALIDATED', 'COMMITTING', 'ABORTED')) or
+        (old.status = 'COMMITTING' and new.status in ('COMMITTED', 'ABORTED', 'ROLLED_BACK')) or
+        (old.status = 'COMMITTED' and new.status in ('SEALED', 'ROLLED_BACK'))) then
+        raise exception 'migration_batch: the status cannot change from % to %', old.status, new.status using errcode = '23000';
+    end if;
+    return new;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0034', 'migration batches: the four-eyes columns of commit and seal')
+on conflict (version) do nothing;
+
+-- ==================== 0035_inventory_master.sql ====================
+-- 0035 inventory, first slice (10, 3): the master data of items and warehouses. platform.ref_unit (3.1), item_group, item, item_company, warehouse, warehouse_location,
+-- item_warehouse, item_unit_conversion and unit_conversion, all pattern M (current state, row_version, every change in master_change_log), written by cmd_config.
+-- Not here: item_tracking (written by the stock commands), account_determination, and everything of section 4 (the stock ledger). Where 10 keys a table by the business
+-- keys of its parents (item_company, item_warehouse, item_unit_conversion) the table has a surrogate id as well, because the generic master commands address a row by one id.
+
+-- ---------------------------------------------------------------------------------------------------------
+-- platform.ref_unit (10, 3.1): UN/ECE Recommendation 20 codes, platform-maintained like ref_currency
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists platform.ref_unit (
+    unit_code  varchar(3) primary key check (unit_code = upper(unit_code)),
+    name       varchar(100) not null,
+    dimension  text not null check (dimension in ('COUNT', 'MASS', 'VOLUME', 'LENGTH', 'AREA', 'TIME', 'OTHER')),
+    valid_from date not null default date '1900-01-01',
+    valid_to   date,
+    check (valid_to is null or valid_to > valid_from)
+);
+insert into platform.ref_unit (unit_code, name, dimension) values
+    ('C62', 'Piece (one)', 'COUNT'), ('PR', 'Pair', 'COUNT'), ('DZN', 'Dozen', 'COUNT'), ('SET', 'Set', 'COUNT'),
+    ('BX', 'Box', 'COUNT'), ('CT', 'Carton', 'COUNT'), ('PF', 'Pallet', 'COUNT'), ('PK', 'Pack', 'COUNT'),
+    ('KGM', 'Kilogram', 'MASS'), ('GRM', 'Gram', 'MASS'), ('TNE', 'Tonne', 'MASS'), ('LBR', 'Pound', 'MASS'),
+    ('LTR', 'Litre', 'VOLUME'), ('MLT', 'Millilitre', 'VOLUME'), ('MTQ', 'Cubic metre', 'VOLUME'),
+    ('MTR', 'Metre', 'LENGTH'), ('CMT', 'Centimetre', 'LENGTH'), ('MMT', 'Millimetre', 'LENGTH'), ('KMT', 'Kilometre', 'LENGTH'),
+    ('MTK', 'Square metre', 'AREA'), ('HUR', 'Hour', 'TIME'), ('DAY', 'Day', 'TIME')
+on conflict (unit_code) do nothing;
+revoke all on platform.ref_unit from public;
+grant select on platform.ref_unit to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then grant select on platform.ref_unit to cmd_closing; end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then grant select on platform.ref_unit to cmd_migration; end if;
+end $$;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- item_group (10, 3.2)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.item_group (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    item_group_id              uuid not null default gen_random_uuid(),
+    code                       core.code not null,
+    name                       varchar(100) not null,
+    default_cost_center_id     uuid,
+    default_profit_center_id   uuid,
+    default_business_unit_id   uuid,
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, item_group_id),
+    unique (tenant_id, code),
+    foreign key (tenant_id, default_cost_center_id) references core.dimension_value (tenant_id, dimension_value_id),
+    foreign key (tenant_id, default_profit_center_id) references core.dimension_value (tenant_id, dimension_value_id),
+    foreign key (tenant_id, default_business_unit_id) references core.dimension_value (tenant_id, dimension_value_id)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- item (10, 3.3). The status INACTIVE of the spec is the flag `active`: status is ACTIVE or BLOCKED.
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.item (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    item_id                    uuid not null default gen_random_uuid(),
+    item_no                    core.code not null,
+    name                       varchar(200) not null,
+    description                varchar(1000),
+    item_type                  core.code not null check (item_type in ('GOODS', 'SERVICE', 'NON_STOCK')),                      -- IAP
+    base_unit                  varchar(3) not null references platform.ref_unit (unit_code),                                    -- IAP
+    quantity_scale             smallint not null check (quantity_scale between 0 and 6),                                        -- IAP
+    item_group_id              uuid not null,
+    tax_class_id               uuid,
+    tracking_mode              core.code not null default 'NONE' check (tracking_mode in ('NONE', 'LOT', 'SERIAL')),            -- IAP
+    expiry_tracked             boolean not null default false,                                                                  -- IAP
+    weight_kg                  core.amt check (weight_kg >= 0),
+    volume_m3                  core.amt check (volume_m3 >= 0),
+    standard_identifier        varchar(50),
+    standard_identifier_scheme core.code,
+    commodity_code             varchar(20),
+    status                     core.code not null default 'ACTIVE' check (status in ('ACTIVE', 'BLOCKED')),
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, item_id),
+    unique (tenant_id, item_no),
+    foreign key (tenant_id, item_group_id) references core.item_group (tenant_id, item_group_id),
+    foreign key (tenant_id, tax_class_id) references core.tax_class (tenant_id, tax_class_id),
+    -- a service and a non-stock item are never tracked, and only a lot has an expiry date (3.3, 3.8.1)
+    check (item_type = 'GOODS' or (tracking_mode = 'NONE' and not expiry_tracked)),
+    check (not expiry_tracked or tracking_mode = 'LOT'),
+    check (standard_identifier_scheme is null or standard_identifier is not null)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- item_unit_conversion and unit_conversion (10, 3.4)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.item_unit_conversion (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    item_unit_conversion_id    uuid not null default gen_random_uuid(),
+    item_id                    uuid not null,
+    unit_code                  varchar(3) not null references platform.ref_unit (unit_code),
+    factor_to_base             core.rate not null check (factor_to_base > 0),
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, item_unit_conversion_id),
+    unique (tenant_id, item_id, unit_code),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+
+create table if not exists core.unit_conversion (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    unit_conversion_id         uuid not null default gen_random_uuid(),
+    from_unit                  varchar(3) not null references platform.ref_unit (unit_code),
+    to_unit                    varchar(3) not null references platform.ref_unit (unit_code),
+    factor                     core.rate not null check (factor > 0),
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, unit_conversion_id),
+    unique (tenant_id, from_unit, to_unit),
+    check (from_unit <> to_unit)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- warehouse, warehouse_location (10, 3.6)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.warehouse (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    company_id                 uuid not null,
+    warehouse_id               uuid not null default gen_random_uuid(),
+    code                       core.code not null,
+    name                       varchar(100) not null,
+    country_code               char(2) not null references platform.ref_country (country_code),
+    address                    varchar(500),
+    default_cost_center_id     uuid,
+    default_profit_center_id   uuid,
+    default_business_unit_id   uuid,
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, company_id, warehouse_id),
+    unique (tenant_id, warehouse_id),
+    unique (tenant_id, company_id, code),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, default_cost_center_id) references core.dimension_value (tenant_id, dimension_value_id),
+    foreign key (tenant_id, default_profit_center_id) references core.dimension_value (tenant_id, dimension_value_id),
+    foreign key (tenant_id, default_business_unit_id) references core.dimension_value (tenant_id, dimension_value_id)
+);
+
+create table if not exists core.warehouse_location (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    company_id                 uuid not null,
+    warehouse_id               uuid not null,
+    location_id                uuid not null default gen_random_uuid(),
+    location_code              core.code not null,
+    name                       varchar(100) not null,
+    location_type              core.code not null default 'STANDARD' check (location_type in ('STANDARD', 'TRANSIT', 'QUARANTINE')),   -- L1 once a movement refers to it
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, company_id, warehouse_id, location_id),
+    unique (tenant_id, location_id),
+    unique (tenant_id, company_id, warehouse_id, location_code),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- item_company (10, 3.5, the lock row of an item in a company) and item_warehouse (10, 3.7)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.item_company (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    company_id                 uuid not null,
+    item_id                    uuid not null,
+    item_company_id            uuid not null default gen_random_uuid(),
+    valuation_method           core.code not null check (valuation_method in ('MOVING_AVERAGE', 'FIFO')),                       -- IAP once a stock document exists
+    default_warehouse_id       uuid,
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, company_id, item_id),
+    unique (tenant_id, item_company_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id),
+    foreign key (tenant_id, company_id, default_warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id)
+);
+
+create table if not exists core.item_warehouse (
+    tenant_id                  uuid not null references platform.tenant (tenant_id),
+    company_id                 uuid not null,
+    warehouse_id               uuid not null,
+    item_id                    uuid not null,
+    item_warehouse_id          uuid not null default gen_random_uuid(),
+    allow_negative_stock       boolean not null default false,
+    min_quantity               core.amt check (min_quantity >= 0),
+    reorder_quantity           core.amt check (reorder_quantity >= 0),
+    active                     boolean not null default true,
+    row_version                bigint not null default 1,
+    created_at                 timestamptz not null default now(),
+    created_by                 varchar(100) not null,
+    updated_at                 timestamptz not null default now(),
+    updated_by                 varchar(100) not null,
+    primary key (tenant_id, company_id, warehouse_id, item_id),
+    unique (tenant_id, item_warehouse_id),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Security: forced RLS, read for the command roles, write for the configuration role only, never delete
+-- ---------------------------------------------------------------------------------------------------------
+do $$
+declare t text;
+begin
+    foreach t in array array['item_group', 'item', 'item_unit_conversion', 'unit_conversion', 'warehouse', 'warehouse_location', 'item_company', 'item_warehouse'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('grant insert on core.%I to cmd_config', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+end $$;
+
+grant update (code, name, default_cost_center_id, default_profit_center_id, default_business_unit_id, active, row_version, updated_at, updated_by) on core.item_group to cmd_config;
+grant update (item_no, name, description, item_type, base_unit, quantity_scale, item_group_id, tax_class_id, tracking_mode, expiry_tracked, weight_kg, volume_m3,
+              standard_identifier, standard_identifier_scheme, commodity_code, status, active, row_version, updated_at, updated_by) on core.item to cmd_config;
+grant update (factor_to_base, active, row_version, updated_at, updated_by) on core.item_unit_conversion to cmd_config;
+grant update (factor, active, row_version, updated_at, updated_by) on core.unit_conversion to cmd_config;
+grant update (code, name, country_code, address, default_cost_center_id, default_profit_center_id, default_business_unit_id, active, row_version, updated_at, updated_by) on core.warehouse to cmd_config;
+grant update (location_code, name, location_type, active, row_version, updated_at, updated_by) on core.warehouse_location to cmd_config;
+grant update (valuation_method, default_warehouse_id, active, row_version, updated_at, updated_by) on core.item_company to cmd_config;
+grant update (allow_negative_stock, min_quantity, reorder_quantity, active, row_version, updated_at, updated_by) on core.item_warehouse to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0035', 'inventory master data: ref_unit, item group, item, unit conversions, warehouse, location, item company and item warehouse')
+on conflict (version) do nothing;
+
+-- ==================== 0036_account_determination.sql ====================
+-- 0036 account_determination (10, 3.9, pattern V): the accounts that the inventory and order events post to, by role and the keys item group, warehouse, partner and item.
+-- A determination is a determination_id with versions, every version is a row, rows are never changed or deleted. Every key column is nullable, null means any. The version
+-- holds until the next version of its determination starts (or its valid_to). Written by cmd_config. The stock commands (next slices of 10) read it through
+-- AccountDeterminationResolver.
+
+create table if not exists core.account_determination (
+    tenant_id        uuid not null references platform.tenant (tenant_id),
+    company_id       uuid not null,
+    determination_id uuid not null,
+    valid_from       date not null,
+    valid_to         date,
+    role_code        core.code not null check (role_code in (
+        'INVENTORY', 'COGS', 'GR_IR', 'PRICE_VARIANCE', 'ADJUSTMENT_GAIN', 'ADJUSTMENT_LOSS', 'NEG_STOCK_VARIANCE', 'LANDED_COST_CLEARING', 'STOCK_TRANSFER_CLEARING',
+        'AR_CONTROL', 'AP_CONTROL', 'REVENUE', 'PURCHASE_EXPENSE', 'DROPSHIP_CLEARING', 'GR_IR_WRITE_OFF')),
+    item_group_id    uuid,
+    warehouse_id     uuid,
+    partner_id       uuid,
+    item_id          uuid,
+    priority         smallint not null check (priority >= 0),
+    account_id       uuid not null,
+    created_at       timestamptz not null default now(),
+    created_by       varchar(100) not null,
+    primary key (tenant_id, company_id, determination_id, valid_from),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, company_id, account_id) references core.gl_account (tenant_id, company_id, account_id),
+    foreign key (tenant_id, item_group_id) references core.item_group (tenant_id, item_group_id),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id),
+    foreign key (tenant_id, partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id),
+    check (valid_to is null or valid_to >= valid_from)
+);
+create index if not exists account_determination_role on core.account_determination (tenant_id, company_id, role_code, valid_from);
+
+alter table core.account_determination enable row level security;
+alter table core.account_determination force row level security;
+do $$ begin
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = 'account_determination' and policyname = 'tenant_isolation') then
+        create policy tenant_isolation on core.account_determination
+            using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id());
+    end if;
+end $$;
+revoke all on core.account_determination from public;
+grant select on core.account_determination to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then grant select on core.account_determination to cmd_closing; end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then grant select on core.account_determination to cmd_migration; end if;
+end $$;
+grant insert on core.account_determination to cmd_config;
+drop trigger if exists account_determination_append_only on core.account_determination;
+create trigger account_determination_append_only before update or delete on core.account_determination
+    for each row execute function core.reject_change();
+drop trigger if exists account_determination_no_truncate on core.account_determination;
+create trigger account_determination_no_truncate before truncate on core.account_determination
+    for each statement execute function core.reject_change();
+
+insert into platform.schema_migration (version, description)
+values ('0036', 'account_determination: the accounts of the inventory and order events by role and keys, versioned and insert-only')
+on conflict (version) do nothing;
+
+-- ==================== 0037_orders.sql ====================
+-- 0037 order management, first slice (11): the company order settings (V), sales and purchase orders with their lines, the order change log and the order events, and the
+-- order command role. Orders are pattern M with a change log: a command locks the order row, checks expected_version, changes the L2 and S columns and writes a change log row
+-- and an event. Not here: address snapshots, deliveries, receipts, returns, invoices, dropship and intercompany links (the columns that point at them exist and stay empty).
+
+do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'cmd_order') then
+        create role cmd_order nologin;
+    end if;
+end $$;
+grant cmd_order to core_app;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'postgres') then
+        grant cmd_order to postgres;
+    end if;
+end $$;
+grant usage on schema platform, core to cmd_order;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- company_order_setting_version (11, 3.1, V): resolved like company_setting_version, insert-only. Without a row the defaults of the column definitions apply.
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.company_order_setting_version (
+    tenant_id                   uuid not null references platform.tenant (tenant_id),
+    company_id                  uuid not null,
+    effective_from              date not null,
+    match_mode_default          core.code not null default 'THREE_WAY' check (match_mode_default in ('THREE_WAY', 'TWO_WAY')),
+    default_over_tolerance_pct  core.rate not null default 0 check (default_over_tolerance_pct between 0 and 100),
+    default_under_tolerance_pct core.rate not null default 0 check (default_under_tolerance_pct between 0 and 100),
+    auto_reserve                boolean not null default false,
+    sales_invoice_mode          core.code not null default 'CORE_BUILDS' check (sales_invoice_mode in ('CORE_BUILDS', 'APP_SUPPLIES')),
+    allow_invoice_before_receipt boolean not null default false,
+    created_at                  timestamptz not null default now(),
+    created_by                  varchar(100) not null,
+    primary key (tenant_id, company_id, effective_from),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- sales_order and sales_order_line (11, 4.1, 4.2)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.sales_order (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    sales_order_id         uuid not null default gen_random_uuid(),
+    order_number           varchar(50) not null,
+    sequence_no            bigint not null,
+    fiscal_year            int not null,
+    number_series_id       uuid not null,
+    order_date             date not null,
+    customer_partner_id    uuid not null,
+    order_currency         char(3) not null references platform.ref_currency (currency_code),
+    payment_terms_id       uuid,                                                           -- L2
+    customer_reference     varchar(100),                                                   -- L2
+    requested_delivery_date date,                                                          -- L2
+    incoterms_code         core.code,                                                      -- L2
+    buyer_reference        varchar(100),                                                   -- L2
+    contract_reference     varchar(100),                                                   -- L2
+    header_text            varchar(200),                                                   -- L2
+    origin                 core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id     uuid,
+    legacy_order_ref       varchar(100),
+    lifecycle_status       core.code not null default 'OPEN' check (lifecycle_status in ('OPEN', 'CLOSED', 'CANCELLED')),   -- S
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    placed_at              timestamptz not null default now(),
+    placed_by              varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    ic_transaction_id      uuid,
+    row_version            bigint not null default 1,
+    primary key (tenant_id, company_id, sales_order_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, customer_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, payment_terms_id) references core.payment_terms (tenant_id, payment_terms_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+create index if not exists sales_order_customer on core.sales_order (tenant_id, company_id, customer_partner_id, order_date);
+
+create table if not exists core.sales_order_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    sales_order_id         uuid not null,
+    line_no                int not null check (line_no >= 1),
+    item_id                uuid not null,
+    description            varchar(200),                                                   -- L2
+    quantity               numeric(19,6) not null check (quantity > 0),                    -- L2
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null check (base_quantity > 0),               -- L2, follows quantity
+    unit_price             core.amt not null check (unit_price >= 0),                      -- L2
+    price_unit_quantity    numeric(19,6) not null default 1 check (price_unit_quantity > 0),
+    discount_pct           core.rate not null default 0 check (discount_pct between 0 and 100),   -- L2
+    net_amount             core.amt not null,                                              -- L2, computed by the core
+    tax_class_id           uuid,
+    warehouse_id           uuid,                                                           -- L2
+    origin_country         char(2) not null references platform.ref_country (country_code),       -- L2
+    destination_country    char(2) not null references platform.ref_country (country_code),       -- L2
+    invoice_policy         core.code not null check (invoice_policy in ('DELIVERED', 'ORDERED')),
+    over_tolerance_pct     core.rate not null default 0 check (over_tolerance_pct between 0 and 100),    -- L2
+    under_tolerance_pct    core.rate not null default 0 check (under_tolerance_pct between 0 and 100),   -- L2
+    requested_date         date,                                                           -- L2
+    confirmed_date         date,                                                           -- L2
+    legacy_line_ref        varchar(100),
+    fulfilment_type        core.code not null check (fulfilment_type in ('STOCK', 'SERVICE', 'DROPSHIP')),
+    dropship_purchase_order_id uuid,                                                       -- L2
+    dropship_purchase_line_no  int,
+    line_status            core.code not null default 'OPEN' check (line_status in ('OPEN', 'CLOSED', 'CANCELLED')),   -- S
+    line_text              varchar(200),                                                   -- L2
+    primary key (tenant_id, company_id, sales_order_id, line_no),
+    foreign key (tenant_id, company_id, sales_order_id) references core.sales_order (tenant_id, company_id, sales_order_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id),
+    foreign key (tenant_id, tax_class_id) references core.tax_class (tenant_id, tax_class_id),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id),
+    -- a stock line is delivered from a warehouse, a dropship line from none (4.2, 6.2)
+    check (fulfilment_type <> 'STOCK' or warehouse_id is not null),
+    check (fulfilment_type <> 'DROPSHIP' or warehouse_id is null)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- purchase_order and purchase_order_line (11, 4.6)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.purchase_order (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    purchase_order_id      uuid not null default gen_random_uuid(),
+    order_number           varchar(50) not null,
+    sequence_no            bigint not null,
+    fiscal_year            int not null,
+    number_series_id       uuid not null,
+    order_date             date not null,
+    supplier_partner_id    uuid not null,
+    order_currency         char(3) not null references platform.ref_currency (currency_code),
+    payment_terms_id       uuid,                                                           -- L2
+    supplier_reference     varchar(100),                                                   -- L2
+    expected_receipt_date  date,                                                           -- L2
+    ship_from_country      char(2) references platform.ref_country (country_code),         -- L2, the default origin of the lines
+    incoterms_code         core.code,                                                      -- L2
+    header_text            varchar(200),                                                   -- L2
+    origin                 core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id     uuid,
+    legacy_order_ref       varchar(100),
+    lifecycle_status       core.code not null default 'OPEN' check (lifecycle_status in ('OPEN', 'CLOSED', 'CANCELLED')),   -- S
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    placed_at              timestamptz not null default now(),
+    placed_by              varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    ic_transaction_id      uuid,
+    row_version            bigint not null default 1,
+    primary key (tenant_id, company_id, purchase_order_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, supplier_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, payment_terms_id) references core.payment_terms (tenant_id, payment_terms_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+create index if not exists purchase_order_supplier on core.purchase_order (tenant_id, company_id, supplier_partner_id, order_date);
+
+create table if not exists core.purchase_order_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    purchase_order_id      uuid not null,
+    line_no                int not null check (line_no >= 1),
+    item_id                uuid not null,
+    description            varchar(200),
+    quantity               numeric(19,6) not null check (quantity > 0),
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null check (base_quantity > 0),
+    unit_price             core.amt not null check (unit_price >= 0),
+    price_unit_quantity    numeric(19,6) not null default 1 check (price_unit_quantity > 0),
+    discount_pct           core.rate not null default 0 check (discount_pct between 0 and 100),
+    net_amount             core.amt not null,
+    tax_class_id           uuid,
+    warehouse_id           uuid,                                                           -- L2, the receiving warehouse
+    origin_country         char(2) not null references platform.ref_country (country_code),
+    destination_country    char(2) not null references platform.ref_country (country_code),
+    match_mode             core.code not null check (match_mode in ('THREE_WAY', 'TWO_WAY')),   -- L2 until the first invoice line
+    over_tolerance_pct     core.rate not null default 0 check (over_tolerance_pct between 0 and 100),
+    under_tolerance_pct    core.rate not null default 0 check (under_tolerance_pct between 0 and 100),
+    requested_date         date,
+    confirmed_date         date,
+    legacy_line_ref        varchar(100),
+    dropship_sales_order_id uuid,
+    dropship_sales_line_no  int,
+    line_status            core.code not null default 'OPEN' check (line_status in ('OPEN', 'CLOSED', 'CANCELLED')),   -- S
+    line_text              varchar(200),
+    primary key (tenant_id, company_id, purchase_order_id, line_no),
+    foreign key (tenant_id, company_id, purchase_order_id) references core.purchase_order (tenant_id, company_id, purchase_order_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id),
+    foreign key (tenant_id, tax_class_id) references core.tax_class (tenant_id, tax_class_id),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- order_change_log and order_event (11, 4.7): shared by both kinds, insert-only
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.order_change_log (
+    tenant_id       uuid not null references platform.tenant (tenant_id),
+    change_id       uuid not null default gen_random_uuid(),
+    change_set_id   uuid not null,
+    company_id      uuid not null,
+    entity_type     core.code not null default 'ORDER' check (entity_type in ('ORDER', 'ORDER_ADDRESS_SNAPSHOT')),
+    order_kind      core.code not null check (order_kind in ('SALES', 'PURCHASE')),
+    order_id        uuid not null,
+    address_role    core.code,
+    line_no         int,
+    field_name      core.code not null,
+    value_type      core.code not null check (value_type in ('AMOUNT', 'DATE', 'TEXT', 'ID', 'CODE', 'BOOL', 'QUANTITY')),
+    old_value       varchar(500),
+    new_value       varchar(500),
+    reason_code     core.code,
+    changed_by      varchar(100) not null,
+    changed_at      timestamptz not null,
+    correlation_id  varchar(100) not null,
+    idempotency_key varchar(100) not null,
+    primary key (tenant_id, change_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    check (old_value is distinct from new_value)
+);
+create index if not exists order_change_log_order on core.order_change_log (tenant_id, company_id, order_kind, order_id, changed_at);
+
+create table if not exists core.order_event (
+    tenant_id      uuid not null references platform.tenant (tenant_id),
+    company_id     uuid not null,
+    order_kind     core.code not null check (order_kind in ('SALES', 'PURCHASE')),
+    order_id       uuid not null,
+    event_no       int not null check (event_no >= 1),
+    event_type     core.code not null check (event_type in ('PLACED', 'CHANGED', 'LINE_ADDED', 'LINE_CLOSED', 'LINE_CANCELLED', 'CANCELLED', 'CLOSED', 'DATE_CHANGED')),
+    line_no        int,
+    event_at       timestamptz not null,
+    event_by       varchar(100) not null,
+    reason_code    core.code,
+    correlation_id varchar(100) not null,
+    primary key (tenant_id, company_id, order_kind, order_id, event_no),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id)
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Guards. The L1 columns of an order and of a line never change, the status moves from OPEN to CLOSED or CANCELLED and not back.
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.guard_order_header() returns trigger language plpgsql as $$
+declare
+    mutable constant text[] := array['payment_terms_id', 'customer_reference', 'requested_delivery_date', 'incoterms_code', 'buyer_reference', 'contract_reference',
+                                     'header_text', 'supplier_reference', 'expected_receipt_date', 'ship_from_country', 'lifecycle_status', 'row_version'];
+begin
+    if (to_jsonb(new) - mutable) is distinct from (to_jsonb(old) - mutable) then
+        raise exception '%: an L1 column cannot change', tg_table_name using errcode = '23000';
+    end if;
+    if new.lifecycle_status is distinct from old.lifecycle_status and old.lifecycle_status <> 'OPEN' then
+        raise exception '%: a closed or cancelled order stays so', tg_table_name using errcode = '23000';
+    end if;
+    return new;
+end $$;
+
+create or replace function core.guard_order_line() returns trigger language plpgsql as $$
+declare
+    mutable constant text[] := array['description', 'quantity', 'base_quantity', 'unit_price', 'discount_pct', 'net_amount', 'warehouse_id', 'origin_country', 'destination_country',
+                                     'over_tolerance_pct', 'under_tolerance_pct', 'requested_date', 'confirmed_date', 'dropship_purchase_order_id', 'dropship_purchase_line_no',
+                                     'dropship_sales_order_id', 'dropship_sales_line_no', 'match_mode', 'line_status', 'line_text'];
+begin
+    if (to_jsonb(new) - mutable) is distinct from (to_jsonb(old) - mutable) then
+        raise exception '%: an L1 column cannot change', tg_table_name using errcode = '23000';
+    end if;
+    if new.line_status is distinct from old.line_status and old.line_status <> 'OPEN' then
+        raise exception '%: a closed or cancelled line stays so', tg_table_name using errcode = '23000';
+    end if;
+    return new;
+end $$;
+
+do $$
+declare t text;
+begin
+    foreach t in array array['company_order_setting_version', 'sales_order', 'sales_order_line', 'purchase_order', 'purchase_order_line', 'order_change_log', 'order_event'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['company_order_setting_version', 'order_change_log', 'order_event'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+    foreach t in array array['sales_order', 'purchase_order'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_guard', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.guard_order_header()', t || '_guard', t);
+    end loop;
+    foreach t in array array['sales_order_line', 'purchase_order_line'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_guard', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.guard_order_line()', t || '_guard', t);
+    end loop;
+end $$;
+
+-- The configuration role writes the settings. The order role: the orders, their lines, the log and the events, the number counters, the command log and the outbox.
+-- It reads the master data and the partner (not the personal data of the partner) through the grants on all tables.
+grant insert on core.company_order_setting_version to cmd_config;
+grant select on all tables in schema core to cmd_order;
+grant select on all tables in schema platform to cmd_order;
+revoke all on core.business_partner_pii from cmd_order;
+grant insert on core.sales_order, core.sales_order_line, core.purchase_order, core.purchase_order_line, core.order_change_log, core.order_event,
+      core.command_log, core.command_log_result, core.outbox_event to cmd_order;
+grant update (payment_terms_id, customer_reference, requested_delivery_date, incoterms_code, buyer_reference, contract_reference, header_text, lifecycle_status, row_version)
+      on core.sales_order to cmd_order;
+grant update (payment_terms_id, supplier_reference, expected_receipt_date, ship_from_country, incoterms_code, header_text, lifecycle_status, row_version) on core.purchase_order to cmd_order;
+grant update (description, quantity, base_quantity, unit_price, discount_pct, net_amount, warehouse_id, origin_country, destination_country, over_tolerance_pct, under_tolerance_pct,
+              requested_date, confirmed_date, dropship_purchase_order_id, dropship_purchase_line_no, line_status, line_text) on core.sales_order_line to cmd_order;
+grant update (description, quantity, base_quantity, unit_price, discount_pct, net_amount, warehouse_id, origin_country, destination_country, match_mode, over_tolerance_pct,
+              under_tolerance_pct, requested_date, confirmed_date, dropship_sales_order_id, dropship_sales_line_no, line_status, line_text) on core.purchase_order_line to cmd_order;
+grant update (last_number, updated_at) on core.number_range_counter to cmd_order;
+grant update (last_position) on core.outbox_head to cmd_order;
+
+insert into platform.schema_migration (version, description)
+values ('0037', 'orders: settings, sales and purchase orders and lines, change log, events, the order role')
+on conflict (version) do nothing;
+
+-- ==================== 0038_stock_ledger.sql ====================
+-- 0038 the stock ledger, first slice (10, 4, 5, 6): stock_document (a chain node of the STOCK chain) and stock_movement, the stock command role, and the chain check. First slice:
+-- moving average, items without tracking, receipts, issues and adjustments in the company currency. The tables are complete for the rest of 10 (layers, status changes, transfers,
+-- returns, cost adjustments, reversals and the reservation of 4.5 come with their commands): columns that those need exist and stay empty. Every stock document that has value
+-- posts its journal in the same transaction as the cmd_stock role, through the normal finance tables (a system document, origin STOCK, 10, 7).
+
+do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'cmd_stock') then
+        create role cmd_stock nologin;
+    end if;
+end $$;
+grant cmd_stock to core_app;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'postgres') then
+        grant cmd_stock to postgres;
+    end if;
+end $$;
+grant usage on schema platform, core to cmd_stock;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- stock_document (10, 4.1)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.stock_document (
+    tenant_id                       uuid not null references platform.tenant (tenant_id),
+    company_id                      uuid not null,
+    stock_document_id               uuid not null default gen_random_uuid(),
+    document_type                   core.code not null check (document_type in (
+        'STOCK_RECEIPT', 'STOCK_ISSUE', 'STOCK_TRANSFER', 'STOCK_ADJUSTMENT', 'STOCK_STATUS_CHANGE', 'STOCK_COST_ADJUSTMENT', 'STOCK_RETURN', 'STOCK_OPENING', 'STOCK_REVERSAL')),
+    number_series_id                uuid not null,
+    fiscal_year                     int not null,
+    sequence_no                     bigint not null,
+    document_number                 varchar(50) not null,
+    fiscal_period                   int not null,
+    document_date                   date not null,
+    posting_date                    date not null,
+    posted_at                       timestamptz not null,
+    reason_code                     core.code,
+    status                          core.code not null default 'posted' check (status in ('posted', 'reversed')),     -- S, outside the hash
+    reversal_of_stock_document_id   uuid,
+    reversed_by_stock_document_id   uuid,                                                                             -- S
+    journal_document_id             uuid,
+    soft_close_override             boolean not null,
+    currency_tc                     char(3) references platform.ref_currency (currency_code),
+    source_system                   core.code not null,
+    source_document_ref             varchar(100),
+    idempotency_key                 varchar(100) not null,
+    command_name                    core.code not null,
+    posted_by                       varchar(100) not null,
+    correlation_id                  varchar(100) not null,
+    header_text                     varchar(200),                                                                     -- L2
+    movement_count                  int not null check (movement_count >= 1),
+    detail_digest                   core.hash32,
+    movement_digest                 core.hash32 not null,
+    chain_seq                       bigint not null check (chain_seq >= 1),
+    prev_hash                       core.hash32 not null,
+    row_hash                        core.hash32 not null,
+    hash_version                    smallint not null check (hash_version = 2),
+    primary key (tenant_id, company_id, stock_document_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, chain_seq),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id),
+    foreign key (tenant_id, company_id, reversal_of_stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, reversed_by_stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    check ((document_type = 'STOCK_REVERSAL') = (reversal_of_stock_document_id is not null))
+);
+create index if not exists stock_document_posting on core.stock_document (tenant_id, company_id, posting_date, chain_seq);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- stock_movement (10, 4.2). chain_seq is the chain_seq of the document, copied (C1: the position of a movement is (chain_seq, line_no)).
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.stock_movement (
+    tenant_id                  uuid not null,
+    company_id                 uuid not null,
+    stock_document_id          uuid not null,
+    line_no                    int not null check (line_no >= 1),
+    chain_seq                  bigint not null check (chain_seq >= 1),
+    movement_type              core.code not null check (movement_type in (
+        'RECEIPT', 'ISSUE', 'TRANSFER_OUT', 'TRANSFER_IN', 'ADJUST_IN', 'ADJUST_OUT', 'STATUS_OUT', 'STATUS_IN', 'COST_ADJUST', 'RETURN_IN', 'RETURN_OUT', 'OPENING_IN')),
+    cost_source                core.code not null check (cost_source in ('COMPUTED', 'SUPPLIED', 'INVOICE', 'MIGRATION')),
+    valuation_ref_document_id  uuid,
+    valuation_ref_line_no      int,
+    posting_date               date not null,
+    item_id                    uuid not null,
+    warehouse_id               uuid not null,
+    location_id                uuid,
+    tracking_id                uuid,
+    stock_status               core.code not null default 'AVAILABLE' check (stock_status in ('AVAILABLE', 'QUARANTINE', 'BLOCKED')),
+    quantity                   numeric(19,6) not null,
+    unit_code                  varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity              numeric(19,6) not null,
+    value_lc                   numeric(19,4) not null,
+    unit_cost_lc               core.rate,
+    value_tc                   numeric(19,4),
+    currency_tc                char(3) references platform.ref_currency (currency_code),
+    cost_warehouse_id          uuid,
+    cost_qty_after             numeric(19,6) not null,
+    cost_value_after_lc        numeric(19,4) not null,
+    stock_qty_after            numeric(19,6) not null,
+    lot_expired                boolean not null default false,
+    count_ref                  varchar(100),
+    expected_book_quantity     numeric(19,6),
+    source_line_ref            varchar(100),
+    reversal_of_line_no        int,
+    line_text                  varchar(200),                                                                          -- L2
+    primary key (tenant_id, company_id, stock_document_id, line_no),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id),
+    foreign key (tenant_id, company_id, warehouse_id, location_id) references core.warehouse_location (tenant_id, company_id, warehouse_id, location_id),
+    check ((value_tc is null) = (currency_tc is null))
+);
+-- the balance lookups of 6.3: the highest position of the cost key and of the stock key
+create index if not exists stock_movement_cost_key on core.stock_movement (tenant_id, company_id, item_id, cost_warehouse_id, tracking_id, chain_seq desc, line_no desc);
+create index if not exists stock_movement_stock_key on core.stock_movement
+    (tenant_id, company_id, item_id, warehouse_id, location_id, tracking_id, stock_status, chain_seq desc, line_no desc);
+create index if not exists stock_movement_ledger on core.stock_movement (tenant_id, company_id, posting_date, item_id);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Guards: a movement never changes, a stock document changes only its S columns and the header text
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.guard_stock_document() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - array['status', 'reversed_by_stock_document_id', 'header_text'])
+       is distinct from (to_jsonb(old) - array['status', 'reversed_by_stock_document_id', 'header_text']) then
+        raise exception 'stock_document: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if new.status is distinct from old.status and not (old.status = 'posted' and new.status = 'reversed') then
+        raise exception 'stock_document: status can only change from posted to reversed' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists stock_document_guard on core.stock_document;
+create trigger stock_document_guard before update on core.stock_document for each row execute function core.guard_stock_document();
+
+create or replace function core.guard_stock_movement() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'line_text') is distinct from (to_jsonb(old) - 'line_text') then
+        raise exception 'stock_movement: an L1 column cannot change' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists stock_movement_guard on core.stock_movement;
+create trigger stock_movement_guard before update on core.stock_movement for each row execute function core.guard_stock_movement();
+
+-- The stock chain (10, 4.4): the head equals the newest document, a document links to its predecessor, sequence 1 starts at the genesis value
+create or replace function core.check_stock_chain() returns trigger language plpgsql as $$
+declare h core.chain_head%rowtype; max_seq bigint; max_hash bytea; expected_prev bytea;
+begin
+    select * into h from core.chain_head
+     where tenant_id = new.tenant_id and company_id = new.company_id and chain_type = 'STOCK' and scope_key = '';
+    if not found then
+        raise exception 'no STOCK chain head for company %', new.company_id using errcode = '23514';
+    end if;
+    select chain_seq, row_hash into max_seq, max_hash from core.stock_document
+     where tenant_id = new.tenant_id and company_id = new.company_id order by chain_seq desc limit 1;
+    if h.last_seq <> max_seq or h.last_hash <> max_hash then
+        raise exception 'STOCK chain head (seq %) does not match the newest stock document (seq %)', h.last_seq, max_seq using errcode = '23514';
+    end if;
+    if new.chain_seq = 1 then
+        expected_prev := sha256(convert_to('genesis|' || new.tenant_id::text || '|' || new.company_id::text || '|STOCK|', 'UTF8'));
+    else
+        select row_hash into expected_prev from core.stock_document
+         where tenant_id = new.tenant_id and company_id = new.company_id and chain_seq = new.chain_seq - 1;
+    end if;
+    if expected_prev is distinct from new.prev_hash then
+        raise exception 'stock document % does not link to its predecessor in the chain', new.stock_document_id using errcode = '23514';
+    end if;
+    return null;
+end $$;
+drop trigger if exists stock_document_chain on core.stock_document;
+create constraint trigger stock_document_chain after insert on core.stock_document
+    deferrable initially deferred for each row execute function core.check_stock_chain();
+
+-- the movements of a document are as many as it says (checked at commit)
+create or replace function core.check_stock_movement_count() returns trigger language plpgsql as $$
+begin
+    if (select count(*) from core.stock_movement where tenant_id = new.tenant_id and company_id = new.company_id and stock_document_id = new.stock_document_id) <> new.movement_count then
+        raise exception 'stock document % has not the movement count it says', new.stock_document_id using errcode = '23514';
+    end if;
+    return null;
+end $$;
+drop trigger if exists stock_document_movements on core.stock_document;
+create constraint trigger stock_document_movements after insert on core.stock_document
+    deferrable initially deferred for each row execute function core.check_stock_movement_count();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['stock_document', 'stock_movement'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- The stock role: its two tables, a journal document with its lines, the open item row of a GR/IR line, the snapshot, the number, the LEDGER and STOCK heads, the command log and
+-- the outbox. It locks the item rows of a company (10, 6.4: the lock row of an item is item_company), which needs one updatable column, and the period rows in share mode.
+-- ---------------------------------------------------------------------------------------------------------
+grant select on all tables in schema core to cmd_stock;
+grant select on all tables in schema platform to cmd_stock;
+revoke all on core.business_partner_pii from cmd_stock;
+grant insert on core.stock_document, core.stock_movement, core.journal_document, core.journal_line, core.journal_line_dimension, core.journal_line_open_item, core.document_legal_snapshot,
+      core.command_log, core.command_log_result, core.outbox_event, core.chain_head to cmd_stock;
+grant update (status, reversed_by_stock_document_id, header_text) on core.stock_document to cmd_stock;
+grant update (updated_at) on core.item_company to cmd_stock;
+grant update (last_number, updated_at) on core.number_range_counter to cmd_stock;
+grant update (last_seq, last_hash, hash_version, updated_at) on core.chain_head to cmd_stock;
+grant update (last_position) on core.outbox_head to cmd_stock;
+grant update (last_event_id) on core.fiscal_period, core.fiscal_year to cmd_stock;
+
+drop policy if exists chain_head_stock on core.chain_head;
+create policy chain_head_stock on core.chain_head as restrictive for update to cmd_stock
+    using (chain_type in ('LEDGER', 'STOCK')) with check (chain_type in ('LEDGER', 'STOCK'));
+
+insert into platform.schema_migration (version, description)
+values ('0038', 'the stock ledger: stock_document, stock_movement, the STOCK chain check, the stock role')
+on conflict (version) do nothing;
+
+-- ==================== 0039_fulfilment.sql ====================
+-- 0039 order fulfilment, first slice (11, 5.1, 5.2, 5.5): sales deliveries and purchase receipts with their lines, and the FULFILMENT chain they are nodes of. Insert-only: a reversal
+-- (not built) inserts mirror rows. The commands run as the stock role, which already writes the stock ledger and the journal of the derived stock document in the same transaction.
+-- Not here: returns, dropship confirmations, intercompany deliveries, invoice link records.
+
+-- ---------------------------------------------------------------------------------------------------------
+-- sales_delivery and sales_delivery_line (11, 5.1)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.sales_delivery (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    delivery_id            uuid not null default gen_random_uuid(),
+    delivery_number        varchar(50) not null,
+    number_series_id       uuid not null,
+    fiscal_year            int not null,
+    sequence_no            bigint not null,
+    delivery_date          date not null,
+    customer_partner_id    uuid not null,
+    warehouse_id           uuid,
+    carrier_reference      varchar(100),
+    tracking_reference     varchar(100),
+    stock_document_id      uuid,
+    status                 core.code not null default 'posted' check (status in ('posted', 'reversed')),     -- S, outside the hash
+    reversal_of_delivery_id uuid,
+    reason_code            core.code,
+    origin                 core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id     uuid,
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    posted_at              timestamptz not null,
+    posted_by              varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    line_count             int not null check (line_count >= 1),
+    chain_seq              bigint not null check (chain_seq >= 1),
+    prev_hash              core.hash32 not null,
+    row_hash               core.hash32 not null,
+    line_digest            core.hash32 not null,
+    hash_version           smallint not null check (hash_version = 2),
+    primary key (tenant_id, company_id, delivery_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, chain_seq),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, customer_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, reversal_of_delivery_id) references core.sales_delivery (tenant_id, company_id, delivery_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+
+create table if not exists core.sales_delivery_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    delivery_id            uuid not null,
+    line_no                int not null check (line_no >= 1),
+    sales_order_id         uuid not null,
+    sales_order_line_no    int not null,
+    item_id                uuid not null,
+    quantity               numeric(19,6) not null,
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null,
+    warehouse_id           uuid,
+    location_id            uuid,
+    tracking_id            uuid,
+    stock_status           core.code not null default 'AVAILABLE',
+    stock_document_line_no int,
+    value_lc               numeric(19,4),
+    primary key (tenant_id, company_id, delivery_id, line_no),
+    foreign key (tenant_id, company_id, delivery_id) references core.sales_delivery (tenant_id, company_id, delivery_id),
+    foreign key (tenant_id, company_id, sales_order_id, sales_order_line_no) references core.sales_order_line (tenant_id, company_id, sales_order_id, line_no),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+create index if not exists sales_delivery_line_order on core.sales_delivery_line (tenant_id, company_id, sales_order_id, sales_order_line_no);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- purchase_receipt and purchase_receipt_line (11, 5.2)
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists core.purchase_receipt (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    receipt_id             uuid not null default gen_random_uuid(),
+    receipt_number         varchar(50) not null,
+    number_series_id       uuid not null,
+    fiscal_year            int not null,
+    sequence_no            bigint not null,
+    receipt_date           date not null,
+    supplier_partner_id    uuid not null,
+    warehouse_id           uuid,
+    delivery_note_reference varchar(100),
+    stock_document_id      uuid,
+    status                 core.code not null default 'posted' check (status in ('posted', 'reversed')),
+    reversal_of_receipt_id uuid,
+    reason_code            core.code,
+    origin                 core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id     uuid,
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    posted_at              timestamptz not null,
+    posted_by              varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    line_count             int not null check (line_count >= 1),
+    chain_seq              bigint not null check (chain_seq >= 1),
+    prev_hash              core.hash32 not null,
+    row_hash               core.hash32 not null,
+    line_digest            core.hash32 not null,
+    hash_version           smallint not null check (hash_version = 2),
+    primary key (tenant_id, company_id, receipt_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, chain_seq),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, supplier_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, reversal_of_receipt_id) references core.purchase_receipt (tenant_id, company_id, receipt_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+
+create table if not exists core.purchase_receipt_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    receipt_id             uuid not null,
+    line_no                int not null check (line_no >= 1),
+    purchase_order_id      uuid not null,
+    purchase_order_line_no int not null,
+    item_id                uuid not null,
+    quantity               numeric(19,6) not null,
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null,
+    unit_price             core.amt,
+    currency               char(3) references platform.ref_currency (currency_code),
+    warehouse_id           uuid,
+    location_id            uuid,
+    tracking_id            uuid,
+    stock_status           core.code not null default 'AVAILABLE',
+    stock_document_line_no int,
+    stock_document_line_count int not null default 1 check (stock_document_line_count >= 0),
+    value_lc               numeric(19,4),
+    gr_ir_journal_line     int,
+    primary key (tenant_id, company_id, receipt_id, line_no),
+    foreign key (tenant_id, company_id, receipt_id) references core.purchase_receipt (tenant_id, company_id, receipt_id),
+    foreign key (tenant_id, company_id, purchase_order_id, purchase_order_line_no) references core.purchase_order_line (tenant_id, company_id, purchase_order_id, line_no),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+create index if not exists purchase_receipt_line_order on core.purchase_receipt_line (tenant_id, company_id, purchase_order_id, purchase_order_line_no);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- The fulfilment chain (11, 5.5): one chain per company over both tables. The head equals the newest node, a node links to its predecessor, sequence 1 starts at the genesis value.
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.check_fulfilment_chain() returns trigger language plpgsql as $$
+declare h core.chain_head%rowtype; max_seq bigint; max_hash bytea; expected_prev bytea;
+begin
+    select * into h from core.chain_head
+     where tenant_id = new.tenant_id and company_id = new.company_id and chain_type = 'FULFILMENT' and scope_key = '';
+    if not found then
+        raise exception 'no FULFILMENT chain head for company %', new.company_id using errcode = '23514';
+    end if;
+    select chain_seq, row_hash into max_seq, max_hash from (
+        select chain_seq, row_hash from core.sales_delivery where tenant_id = new.tenant_id and company_id = new.company_id
+        union all
+        select chain_seq, row_hash from core.purchase_receipt where tenant_id = new.tenant_id and company_id = new.company_id) n
+     order by chain_seq desc limit 1;
+    if h.last_seq <> max_seq or h.last_hash <> max_hash then
+        raise exception 'FULFILMENT chain head (seq %) does not match the newest node (seq %)', h.last_seq, max_seq using errcode = '23514';
+    end if;
+    if new.chain_seq = 1 then
+        expected_prev := sha256(convert_to('genesis|' || new.tenant_id::text || '|' || new.company_id::text || '|FULFILMENT|', 'UTF8'));
+    else
+        select row_hash into expected_prev from (
+            select chain_seq, row_hash from core.sales_delivery where tenant_id = new.tenant_id and company_id = new.company_id
+            union all
+            select chain_seq, row_hash from core.purchase_receipt where tenant_id = new.tenant_id and company_id = new.company_id) n
+         where chain_seq = new.chain_seq - 1;
+    end if;
+    if expected_prev is distinct from new.prev_hash then
+        raise exception 'fulfilment document does not link to its predecessor in the chain (seq %)', new.chain_seq using errcode = '23514';
+    end if;
+    return null;
+end $$;
+drop trigger if exists sales_delivery_chain on core.sales_delivery;
+create constraint trigger sales_delivery_chain after insert on core.sales_delivery deferrable initially deferred for each row execute function core.check_fulfilment_chain();
+drop trigger if exists purchase_receipt_chain on core.purchase_receipt;
+create constraint trigger purchase_receipt_chain after insert on core.purchase_receipt deferrable initially deferred for each row execute function core.check_fulfilment_chain();
+
+-- the lines of a document are as many as it says (checked at commit)
+create or replace function core.check_fulfilment_line_count() returns trigger language plpgsql as $$
+declare n bigint;
+begin
+    if tg_table_name = 'sales_delivery' then
+        select count(*) into n from core.sales_delivery_line where tenant_id = new.tenant_id and company_id = new.company_id and delivery_id = new.delivery_id;
+    else
+        select count(*) into n from core.purchase_receipt_line where tenant_id = new.tenant_id and company_id = new.company_id and receipt_id = new.receipt_id;
+    end if;
+    if n <> new.line_count then
+        raise exception '% has not the line count it says', tg_table_name using errcode = '23514';
+    end if;
+    return null;
+end $$;
+drop trigger if exists sales_delivery_lines on core.sales_delivery;
+create constraint trigger sales_delivery_lines after insert on core.sales_delivery deferrable initially deferred for each row execute function core.check_fulfilment_line_count();
+drop trigger if exists purchase_receipt_lines on core.purchase_receipt;
+create constraint trigger purchase_receipt_lines after insert on core.purchase_receipt deferrable initially deferred for each row execute function core.check_fulfilment_line_count();
+
+-- a document is frozen: only its S columns change (the status, set by the reversal commands)
+create or replace function core.guard_fulfilment_header() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'status') is distinct from (to_jsonb(old) - 'status') then
+        raise exception '%: an L1 column cannot change', tg_table_name using errcode = '23000';
+    end if;
+    if new.status is distinct from old.status and not (old.status = 'posted' and new.status = 'reversed') then
+        raise exception '%: status can only change from posted to reversed', tg_table_name using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists sales_delivery_guard on core.sales_delivery;
+create trigger sales_delivery_guard before update on core.sales_delivery for each row execute function core.guard_fulfilment_header();
+drop trigger if exists purchase_receipt_guard on core.purchase_receipt;
+create trigger purchase_receipt_guard before update on core.purchase_receipt for each row execute function core.guard_fulfilment_header();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['sales_delivery', 'sales_delivery_line', 'purchase_receipt', 'purchase_receipt_line'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('grant insert on core.%I to cmd_stock', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['sales_delivery_line', 'purchase_receipt_line'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+end $$;
+
+-- The stock role also writes the fulfilment documents, locks the order rows of the command (one updatable column each, 11, 9) and moves the FULFILMENT head.
+grant update (status) on core.sales_delivery, core.purchase_receipt to cmd_stock;
+grant update (row_version) on core.sales_order, core.purchase_order to cmd_stock;
+drop policy if exists chain_head_stock on core.chain_head;
+create policy chain_head_stock on core.chain_head as restrictive for update to cmd_stock
+    using (chain_type in ('LEDGER', 'STOCK', 'FULFILMENT')) with check (chain_type in ('LEDGER', 'STOCK', 'FULFILMENT'));
+
+insert into platform.schema_migration (version, description)
+values ('0039', 'fulfilment: sales deliveries and purchase receipts with lines, the FULFILMENT chain')
+on conflict (version) do nothing;
+
+-- ==================== 0040_stock_reversal.sql ====================
+-- 0040 reversal of stock documents (10, 6.8; 11, 6.8): the stock role mirrors a stock document with its derived journal and, for the GR/IR line of a receipt, clears the open item of
+-- the original against the mirror. That needs what the clearing role has for a reversal: the CLEARING head, the clearing tables, the status of the original journal document and the
+-- S columns of an open item. The guard of the open item row is re-created with one more role that may change the S columns (copy of 0018, one condition).
+
+grant insert on core.clearing, core.clearing_item to cmd_stock;
+grant update (status, reversed_by_document_id) on core.journal_document to cmd_stock;
+grant update (clearing_status, cleared_amount_tc, cleared_amount_lc, cleared_amount_gc, cleared_amount_rc, last_clearing_id) on core.journal_line_open_item to cmd_stock;
+
+drop policy if exists chain_head_stock on core.chain_head;
+create policy chain_head_stock on core.chain_head as restrictive for update to cmd_stock
+    using (chain_type in ('LEDGER', 'CLEARING', 'STOCK', 'FULFILMENT')) with check (chain_type in ('LEDGER', 'CLEARING', 'STOCK', 'FULFILMENT'));
+
+create or replace function core.guard_journal_line_open_item() returns trigger language plpgsql as $$
+declare
+    v_year int; v_period int;
+    f text;
+    l2 constant text[] := array['baseline_date', 'payment_terms_id', 'due_date', 'discount_due_date', 'discount_amount_tc',
+                                'payment_block', 'dunning_block', 'payment_reference', 'bank_account_id'];
+    s  constant text[] := array['clearing_status', 'cleared_amount_tc', 'cleared_amount_lc', 'cleared_amount_gc', 'cleared_amount_rc', 'last_clearing_id'];
+begin
+    if (to_jsonb(new) - l2 - s) is distinct from (to_jsonb(old) - l2 - s) then
+        raise exception 'journal_line_open_item: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - l2) is distinct from (to_jsonb(old) - l2) and not (pg_has_role(current_user, 'cmd_clearing', 'member') or pg_has_role(current_user, 'cmd_stock', 'member')) then
+        raise exception 'journal_line_open_item: the S columns change only by the clearing role' using errcode = '23000';
+    end if;
+    -- the due date of an open item on a control account stays mandatory (02, 5A, 06, 5.4)
+    if new.due_date is null and old.due_date is not null and exists (
+        select 1 from core.journal_line l join core.gl_account a on a.tenant_id = l.tenant_id and a.company_id = l.company_id and a.account_id = l.account_id
+         where l.tenant_id = new.tenant_id and l.company_id = new.company_id and l.document_id = new.document_id and l.line_no = new.line_no
+           and a.open_item_mode = 'CONTROL') then
+        raise exception 'ACCOUNT_RULE.DUE_DATE_REQUIRED: the due date of an open item on a control account cannot be cleared' using errcode = '23000';
+    end if;
+    select fiscal_year, fiscal_period into v_year, v_period from core.journal_line
+     where tenant_id = new.tenant_id and company_id = new.company_id and document_id = new.document_id and line_no = new.line_no;
+    foreach f in array l2 loop
+        if (to_jsonb(new) ->> f) is distinct from (to_jsonb(old) ->> f) then
+            perform core.require_l2_log(new.tenant_id, new.company_id, new.document_id, new.line_no, f,
+                                        to_jsonb(old) ->> f, to_jsonb(new) ->> f, v_year, v_period, 'LINE_OPEN_ITEM');
+        end if;
+    end loop;
+    return new;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0040', 'reversal of stock documents: the stock role clears and marks, the open item guard allows it')
+on conflict (version) do nothing;
+
+-- ==================== 0041_returns.sql ====================
+-- 0041 returns (11, 5.4): sales returns and purchase returns with their lines, nodes of the FULFILMENT chain of 0039. Insert-only, a reversal (not built) inserts mirror rows. The
+-- commands run as the stock role. A return line names the delivery line or receipt line it returns. Not here: dropship returns, the credit-note link records.
+
+create table if not exists core.sales_return (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    return_id              uuid not null default gen_random_uuid(),
+    return_number          varchar(50) not null,
+    number_series_id       uuid not null,
+    fiscal_year            int not null,
+    sequence_no            bigint not null,
+    return_date            date not null,
+    customer_partner_id    uuid not null,
+    warehouse_id           uuid,
+    stock_document_id      uuid,
+    status                 core.code not null default 'posted' check (status in ('posted', 'reversed')),     -- S, outside the hash
+    reversal_of_return_id  uuid,
+    reason_code            core.code,
+    origin                 core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id     uuid,
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    posted_at              timestamptz not null,
+    posted_by              varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    line_count             int not null check (line_count >= 1),
+    chain_seq              bigint not null check (chain_seq >= 1),
+    prev_hash              core.hash32 not null,
+    row_hash               core.hash32 not null,
+    line_digest            core.hash32 not null,
+    hash_version           smallint not null check (hash_version = 2),
+    primary key (tenant_id, company_id, return_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, chain_seq),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, customer_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, reversal_of_return_id) references core.sales_return (tenant_id, company_id, return_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+
+create table if not exists core.sales_return_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    return_id              uuid not null,
+    line_no                int not null check (line_no >= 1),
+    delivery_id            uuid not null,
+    delivery_line_no       int not null,
+    sales_order_id         uuid not null,
+    sales_order_line_no    int not null,
+    item_id                uuid not null,
+    quantity               numeric(19,6) not null,
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null,
+    reason_code            core.code not null,
+    disposition            core.code not null check (disposition in ('AVAILABLE', 'QUARANTINE', 'BLOCKED', 'SCRAP')),
+    warehouse_id           uuid,
+    location_id            uuid,
+    tracking_id            uuid,
+    stock_status           core.code not null default 'AVAILABLE',
+    stock_document_line_no int,
+    value_lc               numeric(19,4),
+    dropship_confirmation_id uuid,
+    primary key (tenant_id, company_id, return_id, line_no),
+    foreign key (tenant_id, company_id, return_id) references core.sales_return (tenant_id, company_id, return_id),
+    foreign key (tenant_id, company_id, delivery_id, delivery_line_no) references core.sales_delivery_line (tenant_id, company_id, delivery_id, line_no),
+    foreign key (tenant_id, company_id, sales_order_id, sales_order_line_no) references core.sales_order_line (tenant_id, company_id, sales_order_id, line_no),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+create index if not exists sales_return_line_delivery on core.sales_return_line (tenant_id, company_id, delivery_id, delivery_line_no);
+create index if not exists sales_return_line_order on core.sales_return_line (tenant_id, company_id, sales_order_id, sales_order_line_no);
+
+create table if not exists core.purchase_return (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    return_id              uuid not null default gen_random_uuid(),
+    return_number          varchar(50) not null,
+    number_series_id       uuid not null,
+    fiscal_year            int not null,
+    sequence_no            bigint not null,
+    return_date            date not null,
+    supplier_partner_id    uuid not null,
+    warehouse_id           uuid,
+    stock_document_id      uuid,
+    status                 core.code not null default 'posted' check (status in ('posted', 'reversed')),
+    reversal_of_return_id  uuid,
+    reason_code            core.code,
+    origin                 core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id     uuid,
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    posted_at              timestamptz not null,
+    posted_by              varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    line_count             int not null check (line_count >= 1),
+    chain_seq              bigint not null check (chain_seq >= 1),
+    prev_hash              core.hash32 not null,
+    row_hash               core.hash32 not null,
+    line_digest            core.hash32 not null,
+    hash_version           smallint not null check (hash_version = 2),
+    primary key (tenant_id, company_id, return_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, chain_seq),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, supplier_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, reversal_of_return_id) references core.purchase_return (tenant_id, company_id, return_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+
+create table if not exists core.purchase_return_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    return_id              uuid not null,
+    line_no                int not null check (line_no >= 1),
+    receipt_id             uuid not null,
+    receipt_line_no        int not null,
+    purchase_order_id      uuid not null,
+    purchase_order_line_no int not null,
+    item_id                uuid not null,
+    quantity               numeric(19,6) not null,
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null,
+    reason_code            core.code not null,
+    disposition            core.code not null default 'AVAILABLE' check (disposition in ('AVAILABLE', 'QUARANTINE', 'BLOCKED', 'SCRAP')),
+    warehouse_id           uuid,
+    location_id            uuid,
+    tracking_id            uuid,
+    stock_status           core.code not null default 'AVAILABLE',
+    stock_document_line_no int,
+    value_lc               numeric(19,4),
+    dropship_confirmation_id uuid,
+    primary key (tenant_id, company_id, return_id, line_no),
+    foreign key (tenant_id, company_id, return_id) references core.purchase_return (tenant_id, company_id, return_id),
+    foreign key (tenant_id, company_id, receipt_id, receipt_line_no) references core.purchase_receipt_line (tenant_id, company_id, receipt_id, line_no),
+    foreign key (tenant_id, company_id, purchase_order_id, purchase_order_line_no) references core.purchase_order_line (tenant_id, company_id, purchase_order_id, line_no),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+create index if not exists purchase_return_line_receipt on core.purchase_return_line (tenant_id, company_id, receipt_id, receipt_line_no);
+create index if not exists purchase_return_line_order on core.purchase_return_line (tenant_id, company_id, purchase_order_id, purchase_order_line_no);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- The FULFILMENT chain now runs over the six header tables
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.fulfilment_nodes(p_tenant uuid, p_company uuid) returns table (chain_seq bigint, row_hash bytea) language sql stable as $$
+    select chain_seq, row_hash from core.sales_delivery where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.purchase_receipt where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.sales_return where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.purchase_return where tenant_id = p_tenant and company_id = p_company
+$$;
+
+create or replace function core.check_fulfilment_chain() returns trigger language plpgsql as $$
+declare h core.chain_head%rowtype; max_seq bigint; max_hash bytea; expected_prev bytea;
+begin
+    select * into h from core.chain_head
+     where tenant_id = new.tenant_id and company_id = new.company_id and chain_type = 'FULFILMENT' and scope_key = '';
+    if not found then
+        raise exception 'no FULFILMENT chain head for company %', new.company_id using errcode = '23514';
+    end if;
+    select n.chain_seq, n.row_hash into max_seq, max_hash from core.fulfilment_nodes(new.tenant_id, new.company_id) n order by n.chain_seq desc limit 1;
+    if h.last_seq <> max_seq or h.last_hash <> max_hash then
+        raise exception 'FULFILMENT chain head (seq %) does not match the newest node (seq %)', h.last_seq, max_seq using errcode = '23514';
+    end if;
+    if new.chain_seq = 1 then
+        expected_prev := sha256(convert_to('genesis|' || new.tenant_id::text || '|' || new.company_id::text || '|FULFILMENT|', 'UTF8'));
+    else
+        select n.row_hash into expected_prev from core.fulfilment_nodes(new.tenant_id, new.company_id) n where n.chain_seq = new.chain_seq - 1;
+    end if;
+    if expected_prev is distinct from new.prev_hash then
+        raise exception 'fulfilment document does not link to its predecessor in the chain (seq %)', new.chain_seq using errcode = '23514';
+    end if;
+    return null;
+end $$;
+
+create or replace function core.check_fulfilment_line_count() returns trigger language plpgsql as $$
+declare n bigint;
+begin
+    if tg_table_name = 'sales_delivery' then
+        select count(*) into n from core.sales_delivery_line where tenant_id = new.tenant_id and company_id = new.company_id and delivery_id = new.delivery_id;
+    elsif tg_table_name = 'purchase_receipt' then
+        select count(*) into n from core.purchase_receipt_line where tenant_id = new.tenant_id and company_id = new.company_id and receipt_id = new.receipt_id;
+    elsif tg_table_name = 'sales_return' then
+        select count(*) into n from core.sales_return_line where tenant_id = new.tenant_id and company_id = new.company_id and return_id = new.return_id;
+    else
+        select count(*) into n from core.purchase_return_line where tenant_id = new.tenant_id and company_id = new.company_id and return_id = new.return_id;
+    end if;
+    if n <> new.line_count then
+        raise exception '% has not the line count it says', tg_table_name using errcode = '23514';
+    end if;
+    return null;
+end $$;
+
+do $$
+declare t text;
+begin
+    foreach t in array array['sales_return', 'purchase_return'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_chain', t);
+        execute format('create constraint trigger %I after insert on core.%I deferrable initially deferred for each row execute function core.check_fulfilment_chain()', t || '_chain', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_lines', t);
+        execute format('create constraint trigger %I after insert on core.%I deferrable initially deferred for each row execute function core.check_fulfilment_line_count()', t || '_lines', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_guard', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.guard_fulfilment_header()', t || '_guard', t);
+    end loop;
+    foreach t in array array['sales_return', 'sales_return_line', 'purchase_return', 'purchase_return_line'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('grant insert on core.%I to cmd_stock', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['sales_return_line', 'purchase_return_line'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+end $$;
+grant update (status) on core.sales_return, core.purchase_return to cmd_stock;
+
+insert into platform.schema_migration (version, description)
+values ('0041', 'returns: sales and purchase returns with lines, nodes of the FULFILMENT chain')
+on conflict (version) do nothing;
+
+-- ==================== 0042_sales_invoices.sql ====================
+-- 0042 sales invoices (11, 6.4, 6.9): the link records of an order-built sales document. The journal document (AR_INVOICE, origin ORDER) is posted by the finance pipeline in the same
+-- transaction and binds the link records by its detail_digest (ADR-052); the link records are not chained themselves. Insert-only: a reversal inserts mirror rows. The command runs as the
+-- posting role, which gets the two tables and the one updatable column that locks an order row. Not here: credit notes, purchase invoices, the IC columns beyond the id.
+
+create table if not exists core.sales_invoice (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    sales_invoice_id       uuid not null default gen_random_uuid(),
+    invoice_kind           core.code not null check (invoice_kind in ('INVOICE', 'CREDIT_NOTE', 'REVERSAL')),
+    customer_partner_id    uuid not null,
+    invoice_date           date not null,
+    due_date               date,
+    payment_terms_id       uuid,
+    order_currency         char(3) not null references platform.ref_currency (currency_code),
+    journal_document_id    uuid not null,
+    credits_invoice_id     uuid,
+    credit_kind            core.code check (credit_kind in ('RETURN', 'AMOUNT')),
+    reversal_of_sales_invoice_id uuid,
+    reason_code            core.code,
+    invoice_mode           core.code check (invoice_mode in ('CORE_BUILDS', 'APP_SUPPLIES')),
+    ic_transaction_id      uuid,
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    created_at             timestamptz not null default now(),
+    created_by             varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    primary key (tenant_id, company_id, sales_invoice_id),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, journal_document_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, customer_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id),
+    foreign key (tenant_id, company_id, credits_invoice_id) references core.sales_invoice (tenant_id, company_id, sales_invoice_id),
+    foreign key (tenant_id, company_id, reversal_of_sales_invoice_id) references core.sales_invoice (tenant_id, company_id, sales_invoice_id),
+    check ((invoice_kind = 'CREDIT_NOTE') = (credits_invoice_id is not null)),
+    check ((invoice_kind = 'REVERSAL') = (reversal_of_sales_invoice_id is not null))
+);
+
+create table if not exists core.sales_invoice_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    sales_invoice_id       uuid not null,
+    line_no                int not null check (line_no >= 1),
+    sales_order_id         uuid not null,
+    sales_order_line_no    int not null,
+    delivery_id            uuid,
+    delivery_line_no       int,
+    dropship_confirmation_id uuid,
+    quantity               numeric(19,6) not null,
+    unit_code              varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity          numeric(19,6) not null,
+    unit_price             core.amt not null,
+    discount_pct           core.rate not null,
+    net_amount             core.amt not null,
+    order_unit_price       core.amt,
+    order_discount_pct     core.rate,
+    tax_code_id            uuid,
+    tax_code_version_id    uuid,
+    tax_date               date,
+    journal_line_no        int not null,
+    primary key (tenant_id, company_id, sales_invoice_id, line_no),
+    foreign key (tenant_id, company_id, sales_invoice_id) references core.sales_invoice (tenant_id, company_id, sales_invoice_id),
+    foreign key (tenant_id, company_id, sales_order_id, sales_order_line_no) references core.sales_order_line (tenant_id, company_id, sales_order_id, line_no),
+    foreign key (tenant_id, company_id, delivery_id, delivery_line_no) references core.sales_delivery_line (tenant_id, company_id, delivery_id, line_no),
+    check ((delivery_id is null) = (delivery_line_no is null))
+);
+create index if not exists sales_invoice_line_order on core.sales_invoice_line (tenant_id, company_id, sales_order_id, sales_order_line_no);
+create index if not exists sales_invoice_line_delivery on core.sales_invoice_line (tenant_id, company_id, delivery_id, delivery_line_no) where delivery_id is not null;
+
+do $$
+declare t text;
+begin
+    foreach t in array array['sales_invoice', 'sales_invoice_line'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('grant insert on core.%I to cmd_post', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+end $$;
+
+-- the posting role locks the order rows of an invoice command through one updatable column (11, 9), like the stock role
+grant update (row_version) on core.sales_order, core.purchase_order to cmd_post;
+
+insert into platform.schema_migration (version, description)
+values ('0042', 'sales invoices: the link records of an order-built AR document')
+on conflict (version) do nothing;
+
+-- ==================== 0043_sales_invoice_reversal.sql ====================
+-- 0043 reversal of sales invoices (11, 6.4): an invoice has an AR open item, so its reversal runs as the clearing role (the automatic clearing of 03, 5.7 is written by that role, as for
+-- journal-documents:reverse). The role gets the two link tables to write the mirror rows and the one updatable column that locks an order row.
+
+grant insert on core.sales_invoice, core.sales_invoice_line to cmd_clearing;
+grant update (row_version) on core.sales_order, core.purchase_order to cmd_clearing;
+
+insert into platform.schema_migration (version, description)
+values ('0043', 'reversal of sales invoices: the clearing role writes the mirror link rows')
+on conflict (version) do nothing;
+
+-- ==================== 0044_clearing_tax_rows.sql ====================
+-- 0044 the clearing role writes the tax rows of a mirror: it reverses every document with an open item (03, 5.7), and the mirror of a taxed document carries the tax rows of the original
+-- (02, 7). The role had no grant on them, so a taxed AR or AP document could not be reversed. Found with sales-invoices:reverse (F-IMPL-56), which runs as the clearing role.
+
+grant insert on core.journal_line_tax, core.journal_line_tax_base to cmd_clearing;
+
+insert into platform.schema_migration (version, description)
+values ('0044', 'the clearing role writes the tax rows of a mirror document')
+on conflict (version) do nothing;
+
+-- ==================== 0045_sales_credit_notes.sql ====================
+-- 0045 sales credit notes (11, 6.5, 6.9): the credit note is a row of sales_invoice with the kind CREDIT_NOTE (the columns exist since 0042); its lines name the invoice line they credit and,
+-- for a return credit, the return line. Signed: the rows of a credit note are negative, the rows of its reversal positive. Not here: purchase credit notes.
+
+alter table core.sales_invoice_line add column if not exists credits_invoice_line_no int;
+alter table core.sales_invoice_line add column if not exists return_id uuid;
+alter table core.sales_invoice_line add column if not exists return_line_no int;
+
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'sales_invoice_line_return_fk') then
+        alter table core.sales_invoice_line add constraint sales_invoice_line_return_fk
+            foreign key (tenant_id, company_id, return_id, return_line_no) references core.sales_return_line (tenant_id, company_id, return_id, line_no);
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'sales_invoice_line_return_pair') then
+        alter table core.sales_invoice_line add constraint sales_invoice_line_return_pair check ((return_id is null) = (return_line_no is null));
+    end if;
+end $$;
+create index if not exists sales_invoice_line_return on core.sales_invoice_line (tenant_id, company_id, return_id, return_line_no) where return_id is not null;
+
+insert into platform.schema_migration (version, description)
+values ('0045', 'sales credit notes: the credited invoice line and the return line on the link lines')
+on conflict (version) do nothing;
+
+-- ==================== 0046_purchase_invoices.sql ====================
+-- 0046 purchase invoices (11, 6.9, 7.2): the link records of a supplier invoice that is matched against purchase order lines and receipts. The journal document (AP_INVOICE, origin ORDER) is posted
+-- by the finance pipeline in the same transaction and binds the link records by its detail_digest (ADR-052); the link records are not chained themselves. Insert-only: a reversal or a credit note
+-- inserts rows of its own. The command runs as the posting role. The match clears the GR/IR credit of the receipt against the GR/IR debit of the invoice in the same transaction (7.2, 03), so
+-- the posting role gets what the stock role got in 0040: the clearing tables, the CLEARING head and the S columns of an open item. Not here: credit notes, reversal, charges, direct receipts.
+
+create table if not exists core.purchase_invoice (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    purchase_invoice_id    uuid not null default gen_random_uuid(),
+    invoice_kind           core.code not null check (invoice_kind in ('INVOICE', 'CREDIT_NOTE', 'REVERSAL')),
+    supplier_partner_id    uuid not null,
+    supplier_invoice_number varchar(100),
+    invoice_date           date not null,
+    due_date               date,
+    currency               char(3) not null references platform.ref_currency (currency_code),
+    gross_amount           core.amt not null,
+    journal_document_id    uuid not null,
+    stock_document_id      uuid,
+    credits_invoice_id     uuid,
+    credit_kind            core.code check (credit_kind in ('RETURN', 'AMOUNT')),
+    reversal_of_purchase_invoice_id uuid,
+    reason_code            core.code,
+    ic_transaction_id      uuid,
+    source_system          core.code not null,
+    source_document_ref    varchar(100),
+    created_at             timestamptz not null default now(),
+    created_by             varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    idempotency_key        varchar(100) not null,
+    primary key (tenant_id, company_id, purchase_invoice_id),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, journal_document_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, supplier_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id),
+    foreign key (tenant_id, company_id, credits_invoice_id) references core.purchase_invoice (tenant_id, company_id, purchase_invoice_id),
+    foreign key (tenant_id, company_id, reversal_of_purchase_invoice_id) references core.purchase_invoice (tenant_id, company_id, purchase_invoice_id),
+    check ((invoice_kind = 'CREDIT_NOTE') = (credits_invoice_id is not null)),
+    check ((invoice_kind = 'REVERSAL') = (reversal_of_purchase_invoice_id is not null)),
+    check ((invoice_kind = 'REVERSAL') = (supplier_invoice_number is null))
+);
+-- a supplier invoice number is used once per supplier and company (7.2, ORDER.DUPLICATE_SUPPLIER_INVOICE)
+create unique index if not exists purchase_invoice_supplier_number on core.purchase_invoice (tenant_id, company_id, supplier_partner_id, supplier_invoice_number)
+    where invoice_kind in ('INVOICE', 'CREDIT_NOTE');
+
+create table if not exists core.purchase_invoice_line (
+    tenant_id              uuid not null,
+    company_id             uuid not null,
+    purchase_invoice_id    uuid not null,
+    line_no                int not null check (line_no >= 1),
+    line_kind              core.code not null check (line_kind in ('MATCHED', 'CHARGE')),
+    description            varchar(200),
+    charge_treatment       core.code check (charge_treatment in ('EXPENSE', 'LANDED_COST')),
+    purchase_order_id      uuid,
+    purchase_order_line_no int,
+    receipt_id             uuid,
+    receipt_line_no        int,
+    stock_document_id      uuid,
+    stock_document_line_no int,
+    base_quantity          numeric(19,6) not null,
+    unit_price             core.amt not null,
+    net_amount             core.amt not null,
+    tax_amount             core.amt not null,
+    order_unit_price       core.amt,
+    match_mode_used        core.code check (match_mode_used in ('THREE_WAY', 'TWO_WAY')),
+    tolerance_used         core.rate,
+    price_difference_lc    core.amt not null default 0,
+    on_hand_part_lc        core.amt not null default 0,
+    consumed_part_lc       core.amt not null default 0,
+    dropship_part_lc       core.amt not null default 0,
+    unreceived_gr_ir_lc    core.amt not null default 0,
+    gr_ir_clearing_id      uuid,
+    tax_code_id            uuid,
+    tax_code_version_id    uuid,
+    tax_date               date,
+    journal_line_no        int not null,
+    credits_invoice_line_no int,
+    return_id              uuid,
+    return_line_no         int,
+    primary key (tenant_id, company_id, purchase_invoice_id, line_no),
+    foreign key (tenant_id, company_id, purchase_invoice_id) references core.purchase_invoice (tenant_id, company_id, purchase_invoice_id),
+    foreign key (tenant_id, company_id, purchase_order_id, purchase_order_line_no) references core.purchase_order_line (tenant_id, company_id, purchase_order_id, line_no),
+    foreign key (tenant_id, company_id, receipt_id, receipt_line_no) references core.purchase_receipt_line (tenant_id, company_id, receipt_id, line_no),
+    check ((purchase_order_id is null) = (purchase_order_line_no is null)),
+    check ((receipt_id is null) = (receipt_line_no is null)),
+    check ((line_kind = 'CHARGE') = (charge_treatment is not null))
+);
+create index if not exists purchase_invoice_line_order on core.purchase_invoice_line (tenant_id, company_id, purchase_order_id, purchase_order_line_no) where purchase_order_id is not null;
+create index if not exists purchase_invoice_line_receipt on core.purchase_invoice_line (tenant_id, company_id, receipt_id, receipt_line_no) where receipt_id is not null;
+
+do $$
+declare t text;
+begin
+    foreach t in array array['purchase_invoice', 'purchase_invoice_line'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('grant insert on core.%I to cmd_post', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+end $$;
+
+-- the match clears GR/IR items in the transaction of the invoice: the clearing tables, the S columns of an open item and the CLEARING head (as 0040 gave the stock role)
+grant insert on core.clearing, core.clearing_item to cmd_post;
+grant update (clearing_status, cleared_amount_tc, cleared_amount_lc, cleared_amount_gc, cleared_amount_rc, last_clearing_id) on core.journal_line_open_item to cmd_post;
+
+drop policy if exists chain_head_post on core.chain_head;
+create policy chain_head_post on core.chain_head as restrictive for update to cmd_post
+    using (chain_type in ('LEDGER', 'VAT_RETURN', 'CLEARING')) with check (chain_type in ('LEDGER', 'VAT_RETURN', 'CLEARING'));
+
+-- the guard of the open item row (copy of 0040) lets one more role change the S columns
+create or replace function core.guard_journal_line_open_item() returns trigger language plpgsql as $$
+declare
+    v_year int; v_period int;
+    f text;
+    l2 constant text[] := array['baseline_date', 'payment_terms_id', 'due_date', 'discount_due_date', 'discount_amount_tc',
+                                'payment_block', 'dunning_block', 'payment_reference', 'bank_account_id'];
+    s  constant text[] := array['clearing_status', 'cleared_amount_tc', 'cleared_amount_lc', 'cleared_amount_gc', 'cleared_amount_rc', 'last_clearing_id'];
+begin
+    if (to_jsonb(new) - l2 - s) is distinct from (to_jsonb(old) - l2 - s) then
+        raise exception 'journal_line_open_item: an L1 column cannot change' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - l2) is distinct from (to_jsonb(old) - l2)
+       and not (pg_has_role(current_user, 'cmd_clearing', 'member') or pg_has_role(current_user, 'cmd_stock', 'member') or pg_has_role(current_user, 'cmd_post', 'member')) then
+        raise exception 'journal_line_open_item: the S columns change only by the clearing role' using errcode = '23000';
+    end if;
+    -- the due date of an open item on a control account stays mandatory (02, 5A, 06, 5.4)
+    if new.due_date is null and old.due_date is not null and exists (
+        select 1 from core.journal_line l join core.gl_account a on a.tenant_id = l.tenant_id and a.company_id = l.company_id and a.account_id = l.account_id
+         where l.tenant_id = new.tenant_id and l.company_id = new.company_id and l.document_id = new.document_id and l.line_no = new.line_no
+           and a.open_item_mode = 'CONTROL') then
+        raise exception 'ACCOUNT_RULE.DUE_DATE_REQUIRED: the due date of an open item on a control account cannot be cleared' using errcode = '23000';
+    end if;
+    select fiscal_year, fiscal_period into v_year, v_period from core.journal_line
+     where tenant_id = new.tenant_id and company_id = new.company_id and document_id = new.document_id and line_no = new.line_no;
+    foreach f in array l2 loop
+        if (to_jsonb(new) ->> f) is distinct from (to_jsonb(old) ->> f) then
+            perform core.require_l2_log(new.tenant_id, new.company_id, new.document_id, new.line_no, f,
+                                        to_jsonb(old) ->> f, to_jsonb(new) ->> f, v_year, v_period, 'LINE_OPEN_ITEM');
+        end if;
+    end loop;
+    return new;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0046', 'purchase invoices: the link records of a matched supplier invoice, the posting role clears GR/IR items')
+on conflict (version) do nothing;
+
+-- ==================== 0047_purchase_invoice_cost_adjustment.sql ====================
+-- 0047 cost adjustment of a purchase invoice (11, 7.2; 10, 5.6, 6.6): a supplier invoice whose value differs from the receipt value posts the difference to inventory and cost of goods sold, and the
+-- part on hand is a COST_ADJUST movement of a STOCK_COST_ADJUSTMENT document that uses the journal document of the invoice as its derived journal (external journal mode, ADR-052). The invoice
+-- runs as the posting role, so that role gets what the stock role has for a document: the two stock tables and the STOCK head (the CHAIN head policy is re-created, copy of 0046 with one more type).
+
+grant insert on core.stock_document, core.stock_movement to cmd_post;
+
+drop policy if exists chain_head_post on core.chain_head;
+create policy chain_head_post on core.chain_head as restrictive for update to cmd_post
+    using (chain_type in ('LEDGER', 'VAT_RETURN', 'CLEARING', 'STOCK')) with check (chain_type in ('LEDGER', 'VAT_RETURN', 'CLEARING', 'STOCK'));
+
+insert into platform.schema_migration (version, description)
+values ('0047', 'purchase invoice cost adjustment: the posting role writes stock documents and moves the STOCK head')
+on conflict (version) do nothing;
+
+-- ==================== 0048_purchase_invoice_reversal.sql ====================
+-- 0048 reversal of purchase invoices (11, 7.4): a supplier invoice has an AP open item and GR/IR items that its own clearing cleared, so its reversal runs as the clearing role (the reset of that
+-- clearing and the automatic clearing of 03, 5.7 are written by that role). The role gets the two link tables for the mirror rows and, for the mirror of the cost adjustment (a STOCK_REVERSAL
+-- document with COST_ADJUST lines, 10, 5.5), the two stock tables, the status of the original stock document and the STOCK head.
+
+grant insert on core.purchase_invoice, core.purchase_invoice_line, core.stock_document, core.stock_movement to cmd_clearing;
+grant update (status, reversed_by_stock_document_id) on core.stock_document to cmd_clearing;
+
+drop policy if exists chain_head_clearing on core.chain_head;
+create policy chain_head_clearing on core.chain_head as restrictive for update to cmd_clearing
+    using (chain_type in ('LEDGER', 'CLEARING', 'STOCK')) with check (chain_type in ('LEDGER', 'CLEARING', 'STOCK'));
+
+insert into platform.schema_migration (version, description)
+values ('0048', 'reversal of purchase invoices: the clearing role writes the mirror link rows and the mirror of the cost adjustment')
+on conflict (version) do nothing;
+
+-- ==================== 0049_invoice_issue_record.sql ====================
+-- 0049 invoice issue evidence (12, 11, 22, delta 1): which file of an invoice or credit note went out, and when. Insert-only; one invoice can have several records (re-issues).
+-- Exactly one of invoice_id (the link record of an order-built invoice or credit note: sales_invoice or purchase_invoice, told apart by invoice_kind, so no foreign key) and document_id
+-- (the journal document of a direct invoice or credit note, AR_INVOICE, AR_CREDIT, AP_INVOICE, AP_CREDIT). The command runs as the posting role. The file itself is never held by the core.
+
+create table if not exists core.invoice_issue_record (
+    tenant_id          uuid not null references platform.tenant (tenant_id),
+    company_id         uuid not null,
+    issue_id           uuid not null default gen_random_uuid(),
+    invoice_kind       core.code not null check (invoice_kind in ('SALES', 'PURCHASE')),
+    invoice_id         uuid,
+    document_id        uuid,
+    format             varchar(20) not null,
+    document_reference varchar(500) not null,
+    document_sha256    core.hash32 not null,
+    issued_at          timestamptz not null,
+    delivery_channel   core.code not null check (delivery_channel in ('EMAIL', 'PEPPOL', 'PORTAL', 'POST', 'OTHER')),
+    recorded_by        varchar(100) not null,
+    source_system      core.code not null,
+    correlation_id     varchar(100) not null,
+    idempotency_key    varchar(100) not null,
+    created_at         timestamptz not null default now(),
+    primary key (tenant_id, company_id, issue_id),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, company_id, document_id) references core.journal_document (tenant_id, company_id, document_id),
+    check ((invoice_id is null) <> (document_id is null))
+);
+create index if not exists invoice_issue_invoice on core.invoice_issue_record (tenant_id, company_id, invoice_kind, invoice_id) where invoice_id is not null;
+create index if not exists invoice_issue_document on core.invoice_issue_record (tenant_id, company_id, document_id) where document_id is not null;
+
+do $$
+declare t text := 'invoice_issue_record';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_post', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0049', 'invoice issue evidence: invoice_issue_record')
+on conflict (version) do nothing;
+
+-- ==================== 0050_consolidation_settings.sql ====================
+-- 0050 consolidation settings (23, 3.1, ADR-224): ownership and method per company, versioned by effective_from, insert-only, written by the configuration role.
+-- The rules that need other tables (group membership, parent in the same group, no cycle, translation method against the currencies) are checked by the command.
+
+create table if not exists core.company_consolidation_setting_version (
+    tenant_id             uuid not null references platform.tenant (tenant_id),
+    company_id            uuid not null,
+    effective_from        date not null,
+    parent_company_id     uuid,
+    ownership_pct         core.rate,
+    consolidation_method  core.code not null check (consolidation_method in ('FULL', 'PROPORTIONAL', 'EQUITY', 'NOT_CONSOLIDATED')),
+    translation_method    core.code not null check (translation_method in ('NONE', 'CURRENT_RATE', 'TEMPORAL')),
+    created_at            timestamptz not null default now(),
+    created_by            varchar(100) not null,
+    primary key (tenant_id, company_id, effective_from),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, parent_company_id) references core.company (tenant_id, company_id),
+    check (parent_company_id is null or parent_company_id <> company_id),
+    check ((parent_company_id is null) = (ownership_pct is null)),
+    check (ownership_pct is null or (ownership_pct > 0 and ownership_pct <= 100))
+);
+
+do $$
+declare t text := 'company_consolidation_setting_version';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_config', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0050', 'consolidation settings: company_consolidation_setting_version')
+on conflict (version) do nothing;
+
+-- ==================== 0051_purchase_invoice_coverage.sql ====================
+-- 0051 coverage of an invoice before receipt (11, 7.1, 7.2): a supplier invoice for goods that are not received yet (a TWO_WAY line) leaves a GR/IR debit that waits for the receipt. When a receipt
+-- arrives, its first units cover the invoiced quantity and are valued at the invoice value (cost source INVOICE), and the receipt clears the GR/IR debit of the invoice in the same transaction.
+-- One row says how much of an invoice line a receipt line covers and at what value. Insert-only: the reversal of the receipt inserts rows with the opposite sign. The receipt is posted by the stock
+-- role, which writes the rows.
+
+create table if not exists core.purchase_invoice_coverage (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    company_id             uuid not null,
+    coverage_id            uuid not null default gen_random_uuid(),
+    purchase_invoice_id    uuid not null,
+    invoice_line_no        int not null,
+    receipt_id             uuid not null,
+    receipt_line_no        int not null,
+    covered_quantity       numeric(19,6) not null check (covered_quantity <> 0),
+    covered_value_lc       core.amt not null,
+    clearing_id            uuid,
+    created_at             timestamptz not null default now(),
+    created_by             varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    primary key (tenant_id, company_id, coverage_id),
+    foreign key (tenant_id, company_id, purchase_invoice_id, invoice_line_no) references core.purchase_invoice_line (tenant_id, company_id, purchase_invoice_id, line_no),
+    foreign key (tenant_id, company_id, receipt_id, receipt_line_no) references core.purchase_receipt_line (tenant_id, company_id, receipt_id, line_no)
+);
+create index if not exists purchase_invoice_coverage_invoice on core.purchase_invoice_coverage (tenant_id, company_id, purchase_invoice_id, invoice_line_no);
+create index if not exists purchase_invoice_coverage_receipt on core.purchase_invoice_coverage (tenant_id, company_id, receipt_id, receipt_line_no);
+
+do $$
+declare t text := 'purchase_invoice_coverage';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_stock', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0051', 'coverage of an invoice before receipt: which units of a receipt line cover which invoice line, at the invoice value')
+on conflict (version) do nothing;
+
+-- ==================== 0052_group_chart.sql ====================
+-- 0052 group chart of accounts (07, 6.4, 23, 4, ADR-017, ADR-227): group_chart_account, pattern M (current state, row_version, every change in master_change_log), written by cmd_config.
+-- translation_rate_basis is read by the consolidation app only; null means the default of the account type. The mapping of company accounts (account_group_mapping, V) is a later slice.
+-- The generic master commands address a row by one id, so the table has group_account_id as key with the group in a unique pair (tenant_id, group_id, code).
+
+create table if not exists core.group_chart_account (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    group_account_id       uuid not null default gen_random_uuid(),
+    group_id               uuid not null,
+    code                   core.code not null,
+    name                   varchar(100) not null,
+    account_type           core.code not null check (account_type in ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE')),
+    translation_rate_basis core.code check (translation_rate_basis in ('CLOSING', 'AVERAGE', 'HISTORICAL')),
+    active                 boolean not null default true,
+    row_version            bigint not null default 1,
+    created_at             timestamptz not null default now(),
+    created_by             varchar(100) not null,
+    updated_at             timestamptz not null default now(),
+    updated_by             varchar(100) not null,
+    primary key (tenant_id, group_account_id),
+    unique (tenant_id, group_id, code),
+    unique (tenant_id, group_id, group_account_id),
+    foreign key (tenant_id, group_id) references core.company_group (tenant_id, group_id)
+);
+
+do $$
+declare t text := 'group_chart_account';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_config', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+grant update (code, name, translation_rate_basis, active, row_version, updated_at, updated_by) on core.group_chart_account to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0052', 'group chart of accounts: group_chart_account')
+on conflict (version) do nothing;
+
+-- ==================== 0053_account_group_mapping.sql ====================
+-- 0053 account_group_mapping (07, 6.4, 23, 4, ADR-227), pattern V: the mapping of a company account to a group account, effective-dated, one group account per company account at a time
+-- (no overlap, like group_membership). Insert-only but for valid_to: the command closes the open row when a later mapping starts. The rule that the group account belongs to the group of the
+-- company at valid_from needs two tables and is the command's (CONFIG.GROUP_ACCOUNT_OTHER_GROUP).
+
+create table if not exists core.account_group_mapping (
+    tenant_id        uuid not null references platform.tenant (tenant_id),
+    company_id       uuid not null,
+    account_id       uuid not null,
+    valid_from       date not null,
+    group_account_id uuid not null,
+    valid_to         date,
+    created_at       timestamptz not null default now(),
+    created_by       varchar(100) not null,
+    primary key (tenant_id, company_id, account_id, valid_from),
+    foreign key (tenant_id, company_id, account_id) references core.gl_account (tenant_id, company_id, account_id),
+    foreign key (tenant_id, group_account_id) references core.group_chart_account (tenant_id, group_account_id),
+    check (valid_to is null or valid_to > valid_from),
+    exclude using gist (tenant_id with =, company_id with =, account_id with =, daterange(valid_from, valid_to, '[)') with &&)
+);
+create index if not exists account_group_mapping_group_account on core.account_group_mapping (tenant_id, group_account_id);
+
+create or replace function core.guard_account_group_mapping() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'valid_to') is distinct from (to_jsonb(old) - 'valid_to') or old.valid_to is not null or new.valid_to is null then
+        raise exception 'account_group_mapping: only an open row can get its valid_to' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+
+do $$
+declare t text := 'account_group_mapping';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_config', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_guard', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.guard_account_group_mapping()', t || '_guard', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+grant update (valid_to) on core.account_group_mapping to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0053', 'account_group_mapping: company account to group account, effective-dated')
+on conflict (version) do nothing;
+
+-- ==================== 0054_ic_order_link.sql ====================
+-- 0054 ic_order_link (11, 6.7, ADR-016): one row per intercompany order pair, the sales order of the seller and the purchase order of the buyer, linked by the ic_transaction_id that both orders
+-- carry. Insert-only: ic-orders:change changes the orders, not the link. An order belongs to at most one pair (the two unique keys). Written by the order role.
+
+create table if not exists core.ic_order_link (
+    tenant_id           uuid not null references platform.tenant (tenant_id),
+    ic_transaction_id   uuid not null,
+    sales_company_id    uuid not null,
+    sales_order_id      uuid not null,
+    purchase_company_id uuid not null,
+    purchase_order_id   uuid not null,
+    created_at          timestamptz not null default now(),
+    created_by          varchar(100) not null,
+    correlation_id      varchar(100) not null,
+    idempotency_key     varchar(100) not null,
+    primary key (tenant_id, ic_transaction_id),
+    unique (tenant_id, sales_company_id, sales_order_id),
+    unique (tenant_id, purchase_company_id, purchase_order_id),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, sales_company_id, sales_order_id) references core.sales_order (tenant_id, company_id, sales_order_id),
+    foreign key (tenant_id, purchase_company_id, purchase_order_id) references core.purchase_order (tenant_id, company_id, purchase_order_id),
+    check (sales_company_id <> purchase_company_id)
+);
+
+do $$
+declare t text := 'ic_order_link';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_order', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0054', 'ic_order_link: the link of an intercompany order pair')
+on conflict (version) do nothing;
+
+-- ==================== 0055_legacy_tax_summary.sql ====================
+-- 0055 legacy_tax_summary (13, 3.6, Q1): the legacy VAT of the part of a VAT period before a migration cutover. A row is one result row of a return (a box, an EC list row or an OSS row)
+-- with its base and tax amounts and the legacy ledger amounts of the VAT account. Created by the commit of a migration batch (area LEGACY_TAX), reported by the first return of the
+-- period (reported_in_return_id, S), deleted only by the rollback of its batch while it is not reported.
+
+create table if not exists core.legacy_tax_summary (
+    tenant_id             uuid not null references platform.tenant (tenant_id),
+    company_id            uuid not null,
+    summary_id            uuid not null default gen_random_uuid(),
+    batch_id              uuid not null,
+    registration_id       uuid not null,
+    fiscal_year           int not null,
+    vat_period_no         smallint not null check (vat_period_no >= 1),
+    return_type           core.code not null check (return_type in ('STANDARD', 'EC_LIST', 'OSS', 'IOSS')),
+    row_type              core.code not null check (row_type in ('BOX', 'EC_LIST', 'OSS')),
+    box_code              core.code,
+    partner_id            uuid,
+    partner_vat_id        varchar(30),
+    country_code          char(2),
+    category              core.code check (category in ('GOODS', 'SERVICES', 'TRIANGULATION')),
+    rate                  core.rate,
+    supply_kind           core.code check (supply_kind in ('GOODS', 'SERVICES')),
+    currency_code         char(3) not null references platform.ref_currency (currency_code),
+    base_amount           core.amt not null,
+    tax_amount            core.amt not null,
+    vat_account_id        uuid,
+    ledger_lc             core.amt not null default 0,
+    ledger_gc             core.amt not null default 0,
+    ledger_rc             core.amt,
+    legacy_ref            varchar(100) not null,
+    reported_in_return_id uuid,                                    -- S
+    created_at            timestamptz not null default now(),
+    created_by            varchar(100) not null,
+    primary key (tenant_id, company_id, summary_id),
+    unique (tenant_id, batch_id, legacy_ref),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id),
+    foreign key (tenant_id, company_id, registration_id) references core.company_vat_registration (tenant_id, company_id, registration_id),
+    foreign key (tenant_id, company_id, vat_account_id) references core.gl_account (tenant_id, company_id, account_id),
+    foreign key (tenant_id, company_id, reported_in_return_id) references core.vat_return (tenant_id, company_id, return_id),
+    check ((return_type = 'STANDARD' and row_type = 'BOX') or (return_type = 'EC_LIST' and row_type = 'EC_LIST') or (return_type in ('OSS', 'IOSS') and row_type = 'OSS')),
+    check (row_type <> 'BOX' or (box_code is not null and partner_id is null and partner_vat_id is null and country_code is null and category is null and rate is null and supply_kind is null)),
+    check (row_type <> 'EC_LIST' or (box_code is null and partner_id is not null and country_code is not null and category is not null and rate is null and supply_kind is null)),
+    check (row_type <> 'OSS' or (box_code is null and partner_id is null and partner_vat_id is null and country_code is not null and category is null and rate is not null and supply_kind is not null))
+);
+create index if not exists legacy_tax_summary_period on core.legacy_tax_summary (tenant_id, company_id, registration_id, return_type, fiscal_year, vat_period_no);
+create index if not exists legacy_tax_summary_batch on core.legacy_tax_summary (tenant_id, batch_id);
+
+-- only the report marker changes, once; a reported row is never deleted
+create or replace function core.guard_legacy_tax_summary() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'DELETE' then
+        if old.reported_in_return_id is not null then
+            raise exception 'a legacy tax summary row that a return reported is not deleted' using errcode = '23514';
+        end if;
+        return old;
+    end if;
+    if old.reported_in_return_id is not null then
+        raise exception 'a legacy tax summary row is reported once' using errcode = '23514';
+    end if;
+    if (to_jsonb(new) - 'reported_in_return_id') is distinct from (to_jsonb(old) - 'reported_in_return_id') then
+        raise exception 'only reported_in_return_id of a legacy tax summary row changes' using errcode = '23514';
+    end if;
+    return new;
+end $$;
+
+do $$
+declare t text := 'legacy_tax_summary';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    execute format('grant select, insert, delete on core.%I to cmd_migration', t);
+    execute format('grant update (reported_in_return_id) on core.%I to cmd_post', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_guard', t);
+    execute format('create trigger %I before update or delete on core.%I for each row execute function core.guard_legacy_tax_summary()', t || '_guard', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0055', 'legacy_tax_summary: the legacy VAT of a partial VAT period at a migration cutover')
+on conflict (version) do nothing;
+
+-- ==================== 0056_search.sql ====================
+-- 0056 search (09, 2.4.1, 5.3, 20 section 8, ADR-214): the logical operator `contains`, a literal substring that is case- and accent-insensitive.
+-- Both sides are normalised by one function, core.search_norm: Unicode NFKD, combining marks removed, lower case, runs of white space collapsed to one blank, trimmed.
+-- The pattern of a search is built by core.search_pattern: the normalised value with the characters of LIKE (backslash, percent, underscore) escaped AFTER the
+-- normalisation, because NFKD can produce a percent sign (U+FF05), and wrapped in percent signs. So the value is never a pattern (2.4.1).
+-- Deviation from 20, section 8: the spec has the core compute a normalised column in application code. Here the database computes the same normalisation in an immutable function
+-- and the reference platform indexes the expression with a trigram index: no extra column to keep in step with the L2 fields, and nothing to clear at anonymisation, because the index follows the
+-- source column (the search column of a personal-data field is personal data, 2.4.1). The indexes are created only when pg_trgm is available; without them the search is correct, but scans.
+
+create or replace function core.search_norm(v text) returns text
+language sql immutable strict parallel safe as $$
+    select btrim(regexp_replace(lower(regexp_replace(normalize(v, NFKD), '[̀-ͯ]', '', 'g')), '\s+', ' ', 'g'))
+$$;
+
+create or replace function core.search_pattern(v text) returns text
+language sql immutable strict parallel safe as $$
+    select '%' || replace(replace(replace(core.search_norm(v), E'\\', E'\\\\'), '%', E'\\%'), '_', E'\\_') || '%'
+$$;
+
+grant execute on function core.search_norm(text), core.search_pattern(text) to public;
+
+do $$
+declare
+    ns text;
+    spec text[];
+    specs text[][] := array[
+        array['jd_search_header', 'journal_document', 'header_text'],
+        array['jd_search_external', 'journal_document', 'external_reference'],
+        array['jd_search_source_ref', 'journal_document', 'source_document_ref'],
+        array['bpp_search_legal_name', 'business_partner_pii', 'legal_name'],
+        array['bpp_search_trade_name', 'business_partner_pii', 'trade_name'],
+        array['bpp_search_address_1', 'business_partner_pii', 'address_line_1'],
+        array['bpp_search_address_2', 'business_partner_pii', 'address_line_2'],
+        array['bpp_search_postal_code', 'business_partner_pii', 'postal_code'],
+        array['bpp_search_city', 'business_partner_pii', 'city'],
+        array['bpp_search_email', 'business_partner_pii', 'email']];
+begin
+    begin
+        create extension if not exists pg_trgm;
+    exception when others then
+        raise notice 'pg_trgm is not available: the search indexes of 0056 are not created';
+    end;
+    select n.nspname into ns from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'pg_trgm';
+    if ns is null then return; end if;
+    foreach spec slice 1 in array specs loop
+        execute format('create index if not exists %I on core.%I using gin (core.search_norm(%I) %I.gin_trgm_ops)', spec[1], spec[2], spec[3], ns);
+    end loop;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0056', 'search: core.search_norm and core.search_pattern, trigram expression indexes for contains')
+on conflict (version) do nothing;
+
+-- ==================== 0057_read_log_jobs.sql ====================
+-- 0057 the jobs of the read access log (09, 5.2, Q6, 12, 4.6): the purge of read_access_log after read_log_retention_days, and the daily event access.summary.
+-- read_log_retention_days is a tenant setting (Q6). Null means the longest retention rule of the tenant (the rules of the class READ_LOG, else of any class).
+-- read_log_summary_state holds the last day that access.summary was written for (UTC), so a day is summarised once and the purge never deletes a day that has not been summarised.
+-- Both jobs run as the retention role. It already deletes from read_access_log and outbox_event (0033, 0006); it now also takes outbox positions and appends the summary event, like the
+-- command roles do (15, 5.2). The job is the only writer of access.summary, and reads still write no event (A6).
+
+alter table core.tenant_setting add column if not exists read_log_retention_days int check (read_log_retention_days >= 1);
+
+create table if not exists core.read_log_summary_state (
+    tenant_id         uuid not null,
+    summarised_through date not null,
+    updated_at        timestamptz not null default now(),
+    primary key (tenant_id),
+    foreign key (tenant_id) references platform.tenant (tenant_id)
+);
+
+do $$
+declare t text := 'read_log_summary_state';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_retention', t);
+    execute format('grant insert on core.%I to cmd_retention', t);
+    execute format('grant update (summarised_through, updated_at) on core.%I to cmd_retention', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+-- the summary state only moves forward
+create or replace function core.guard_read_log_summary_state() returns trigger language plpgsql as $$
+begin
+    if new.summarised_through < old.summarised_through then
+        raise exception 'read_log_summary_state: summarised_through only moves forward' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists read_log_summary_state_guard on core.read_log_summary_state;
+create trigger read_log_summary_state_guard before update on core.read_log_summary_state
+    for each row execute function core.guard_read_log_summary_state();
+
+grant insert on core.outbox_event to cmd_retention;
+grant update (last_position) on core.outbox_head to cmd_retention;
+grant select on core.outbox_head to cmd_retention;
+
+insert into platform.schema_migration (version, description)
+values ('0057', 'read access log jobs: read_log_retention_days, read_log_summary_state, event insert for the retention role')
+on conflict (version) do nothing;
+
+-- ==================== 0058_extensions.sql ====================
+-- 0058 extension attributes (15, 3.2, 3.5, 3.6, 3.6a, 4): the namespaces of the apps, the definitions of attributes, their values and the version counter of a (record, namespace).
+-- Configuration data (M): the configuration role writes it with master_change_log rows and events. No core rule reads a value (15, 4.2). A value row exists only while the value is set:
+-- clearing deletes the row, and the history is master_change_log. The counter never decreases and is never deleted (E7). Not here: the anonymisation clear of is_pii values (12, 4.3).
+-- extension_max_definitions (07, 5.2) is a tenant setting, default 50.
+
+alter table core.tenant_setting add column if not exists extension_max_definitions int not null default 50 check (extension_max_definitions >= 1);
+
+create table if not exists core.app_namespace (
+    tenant_id  uuid not null references platform.tenant (tenant_id),
+    namespace  core.code not null check (namespace ~ '^[a-z][a-z0-9_]{1,49}$' and namespace <> 'core'),
+    app_id     uuid not null,
+    created_at timestamptz not null default now(),
+    created_by varchar(100) not null,
+    primary key (tenant_id, namespace),
+    foreign key (tenant_id, app_id) references core.app_registration (tenant_id, app_id)
+);
+
+create table if not exists core.extension_definition (
+    tenant_id          uuid not null references platform.tenant (tenant_id),
+    definition_id      uuid not null default gen_random_uuid(),
+    entity_type        core.code not null,
+    namespace          core.code not null,
+    attr_key           core.code not null check (attr_key ~ '^[a-z][a-z0-9_]{0,49}$'),
+    data_type          core.code not null check (data_type in ('TEXT', 'DECIMAL', 'DATE', 'BOOLEAN', 'REF')),
+    max_length         int check (max_length between 1 and 4000),
+    decimal_precision  int check (decimal_precision between 1 and 28),
+    decimal_scale      int check (decimal_scale between 0 and 8),
+    allowed_values     jsonb,
+    ref_entity_type    core.code,
+    is_pii             boolean not null default false,
+    is_required_on_create boolean not null default false check (not is_required_on_create),
+    active             boolean not null default true,
+    row_version        bigint not null default 1,
+    created_at         timestamptz not null default now(),
+    created_by         varchar(100) not null,
+    updated_at         timestamptz not null default now(),
+    updated_by         varchar(100) not null,
+    primary key (tenant_id, definition_id),
+    unique (tenant_id, entity_type, namespace, attr_key),
+    foreign key (tenant_id, namespace) references core.app_namespace (tenant_id, namespace),
+    check ((data_type = 'REF') = (ref_entity_type is not null)),
+    check (allowed_values is null or data_type = 'TEXT'),
+    check (max_length is null or data_type = 'TEXT'),
+    check ((decimal_precision is null and decimal_scale is null) or data_type = 'DECIMAL')
+);
+
+create table if not exists core.extension_value (
+    tenant_id     uuid not null,
+    definition_id uuid not null,
+    entity_key    varchar(200) not null,
+    version_stamp bigint not null,
+    company_id    uuid,
+    value_text    text,
+    value_decimal numeric(28, 8),
+    value_date    date,
+    value_bool    boolean,
+    value_ref     text,
+    primary key (tenant_id, definition_id, entity_key),
+    foreign key (tenant_id, definition_id) references core.extension_definition (tenant_id, definition_id),
+    -- exactly one value column is set, as the definition gives
+    check (num_nonnulls(value_text, value_decimal, value_date, value_bool, value_ref) = 1)
+);
+create index if not exists extension_value_text on core.extension_value (tenant_id, definition_id, value_text) where value_text is not null;
+create index if not exists extension_value_decimal on core.extension_value (tenant_id, definition_id, value_decimal) where value_decimal is not null;
+create index if not exists extension_value_date on core.extension_value (tenant_id, definition_id, value_date) where value_date is not null;
+create index if not exists extension_value_entity on core.extension_value (tenant_id, entity_key);
+
+create table if not exists core.extension_counter (
+    tenant_id   uuid not null references platform.tenant (tenant_id),
+    entity_type core.code not null,
+    entity_key  varchar(200) not null,
+    namespace   core.code not null,
+    counter     bigint not null default 0 check (counter >= 0),
+    updated_at  timestamptz not null default now(),
+    primary key (tenant_id, entity_type, entity_key, namespace)
+);
+
+-- the identity of a definition never changes, and is_pii is locked once a value exists (EXT.DEFINITION_LOCKED)
+create or replace function core.guard_extension_definition() returns trigger language plpgsql as $$
+begin
+    if (new.entity_type, new.namespace, new.attr_key, new.data_type, new.ref_entity_type, new.created_by)
+       is distinct from (old.entity_type, old.namespace, old.attr_key, old.data_type, old.ref_entity_type, old.created_by) then
+        raise exception 'extension_definition: entity type, namespace, key and data type never change' using errcode = '23000';
+    end if;
+    if new.is_pii is distinct from old.is_pii and exists (select 1 from core.extension_value v where v.tenant_id = old.tenant_id and v.definition_id = old.definition_id) then
+        raise exception 'extension_definition: is_pii cannot change once a value exists' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists extension_definition_guard on core.extension_definition;
+create trigger extension_definition_guard before update on core.extension_definition
+    for each row execute function core.guard_extension_definition();
+
+-- the counter only moves forward (E7)
+create or replace function core.guard_extension_counter() returns trigger language plpgsql as $$
+begin
+    if new.counter < old.counter or (new.tenant_id, new.entity_type, new.entity_key, new.namespace) is distinct from (old.tenant_id, old.entity_type, old.entity_key, old.namespace) then
+        raise exception 'extension_counter: the counter only moves forward' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists extension_counter_guard on core.extension_counter;
+create trigger extension_counter_guard before update on core.extension_counter
+    for each row execute function core.guard_extension_counter();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['app_namespace', 'extension_definition', 'extension_value', 'extension_counter'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['app_namespace', 'extension_definition', 'extension_counter'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    end loop;
+end $$;
+
+grant insert on core.app_namespace, core.extension_definition, core.extension_value, core.extension_counter to cmd_config;
+grant update (allowed_values, max_length, decimal_precision, decimal_scale, is_pii, active, row_version, updated_at, updated_by) on core.extension_definition to cmd_config;
+grant update (version_stamp, company_id, value_text, value_decimal, value_date, value_bool, value_ref) on core.extension_value to cmd_config;
+grant delete on core.extension_value to cmd_config;
+grant update (counter, updated_at) on core.extension_counter to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0058', 'extension attributes: app_namespace, extension_definition, extension_value, extension_counter')
+on conflict (version) do nothing;
+
+-- ==================== 0059_tracking_and_layers.sql ====================
+-- 0059 tracking and FIFO layers (10, 3.8, 4.3, 5.3): item_tracking (lot and serial identities, created by the stock command that first receives them), stock_cost_layer (the layer of a
+-- receiving movement line of a FIFO item, with the S column exhausted), stock_layer_consumption (the issue line that consumed a layer; a mirror line of a reversal carries the negated
+-- quantity and value) and stock_layer_adjustment (an increase of the value of a layer by a landed cost, 6.6). All insert-only but for the tracking status and exhausted.
+-- The remaining quantity of a layer is its quantity less the sum of its consumption (computed, the truth); exhausted is the cache that finds the oldest open layers through one index.
+
+create table if not exists core.item_tracking (
+    tenant_id       uuid not null references platform.tenant (tenant_id),
+    item_id         uuid not null,
+    tracking_id     uuid not null default gen_random_uuid(),
+    tracking_no     varchar(50) not null,
+    kind            core.code not null check (kind in ('LOT', 'SERIAL')),
+    expiry_date     date,
+    production_date date,
+    supplier_ref    varchar(100),
+    status          core.code not null default 'ACTIVE' check (status in ('ACTIVE', 'RECALLED')),
+    row_version     bigint not null default 1,
+    created_at      timestamptz not null default now(),
+    created_by      varchar(100) not null,
+    updated_at      timestamptz not null default now(),
+    updated_by      varchar(100) not null,
+    primary key (tenant_id, item_id, tracking_id),
+    unique (tenant_id, item_id, tracking_no),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id)
+);
+
+create or replace function core.guard_item_tracking() returns trigger language plpgsql as $$
+begin
+    if (new.tracking_no, new.kind, new.item_id, new.created_by) is distinct from (old.tracking_no, old.kind, old.item_id, old.created_by) then
+        raise exception 'item_tracking: the number and the kind of a lot or serial never change' using errcode = '23000';
+    end if;
+    if new.expiry_date is distinct from old.expiry_date and exists (
+        select 1 from core.stock_movement m where m.tenant_id = old.tenant_id and m.item_id = old.item_id and m.tracking_id = old.tracking_id) then
+        raise exception 'item_tracking: the expiry date cannot change once a movement uses the lot' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists item_tracking_guard on core.item_tracking;
+create trigger item_tracking_guard before update on core.item_tracking for each row execute function core.guard_item_tracking();
+
+-- a movement may name a tracking row
+do $$ begin
+    if not exists (select 1 from pg_constraint where conname = 'stock_movement_tracking_fk') then
+        alter table core.stock_movement add constraint stock_movement_tracking_fk foreign key (tenant_id, item_id, tracking_id) references core.item_tracking (tenant_id, item_id, tracking_id);
+    end if;
+end $$;
+create index if not exists stock_movement_tracking on core.stock_movement (tenant_id, item_id, tracking_id) where tracking_id is not null;
+
+create table if not exists core.stock_cost_layer (
+    tenant_id         uuid not null,
+    company_id        uuid not null,
+    stock_document_id uuid not null,
+    line_no           int not null,
+    item_id           uuid not null,
+    cost_warehouse_id uuid,
+    tracking_id       uuid,
+    layer_seq         bigint not null check (layer_seq >= 1),
+    layer_date        date not null,
+    quantity_base     numeric(19,6) not null check (quantity_base > 0),
+    unit_cost_lc      numeric(19,10) not null check (unit_cost_lc >= 0),
+    value_lc          numeric(19,4) not null check (value_lc >= 0),
+    exhausted         boolean not null default false,                                                   -- S
+    receipt_legacy_ref varchar(100),
+    primary key (tenant_id, company_id, stock_document_id, line_no),
+    foreign key (tenant_id, company_id, stock_document_id, line_no) references core.stock_movement (tenant_id, company_id, stock_document_id, line_no)
+);
+create unique index if not exists stock_cost_layer_seq on core.stock_cost_layer
+    (tenant_id, company_id, item_id, coalesce(cost_warehouse_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(tracking_id, '00000000-0000-0000-0000-000000000000'::uuid), layer_seq);
+create index if not exists stock_cost_layer_open on core.stock_cost_layer (tenant_id, company_id, item_id, cost_warehouse_id, tracking_id, exhausted, layer_seq);
+
+create table if not exists core.stock_layer_consumption (
+    tenant_id         uuid not null,
+    company_id        uuid not null,
+    stock_document_id uuid not null,
+    line_no           int not null,
+    layer_doc_id      uuid not null,
+    layer_line_no     int not null,
+    quantity_base     numeric(19,6) not null check (quantity_base <> 0),
+    value_lc          numeric(19,4) not null,
+    primary key (tenant_id, company_id, stock_document_id, line_no, layer_doc_id, layer_line_no),
+    foreign key (tenant_id, company_id, stock_document_id, line_no) references core.stock_movement (tenant_id, company_id, stock_document_id, line_no),
+    foreign key (tenant_id, company_id, layer_doc_id, layer_line_no) references core.stock_cost_layer (tenant_id, company_id, stock_document_id, line_no),
+    check ((quantity_base > 0) = (value_lc >= 0) or value_lc = 0)
+);
+create index if not exists stock_layer_consumption_layer on core.stock_layer_consumption (tenant_id, company_id, layer_doc_id, layer_line_no);
+
+-- a landed cost raises the value of a layer (6.6): the COST_ADJUST line of the allocation names the layer and the amount
+create table if not exists core.stock_layer_adjustment (
+    tenant_id         uuid not null,
+    company_id        uuid not null,
+    stock_document_id uuid not null,
+    line_no           int not null,
+    layer_doc_id      uuid not null,
+    layer_line_no     int not null,
+    value_lc          numeric(19,4) not null check (value_lc <> 0),
+    primary key (tenant_id, company_id, stock_document_id, line_no, layer_doc_id, layer_line_no),
+    foreign key (tenant_id, company_id, stock_document_id, line_no) references core.stock_movement (tenant_id, company_id, stock_document_id, line_no),
+    foreign key (tenant_id, company_id, layer_doc_id, layer_line_no) references core.stock_cost_layer (tenant_id, company_id, stock_document_id, line_no)
+);
+
+create or replace function core.guard_stock_cost_layer() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'exhausted') is distinct from (to_jsonb(old) - 'exhausted') then
+        raise exception 'stock_cost_layer: only the exhausted flag changes' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists stock_cost_layer_guard on core.stock_cost_layer;
+create trigger stock_cost_layer_guard before update on core.stock_cost_layer for each row execute function core.guard_stock_cost_layer();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['item_tracking', 'stock_cost_layer', 'stock_layer_consumption', 'stock_layer_adjustment'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['stock_layer_consumption', 'stock_layer_adjustment'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+end $$;
+
+grant insert on core.item_tracking, core.stock_cost_layer, core.stock_layer_consumption, core.stock_layer_adjustment to cmd_stock;
+grant update (exhausted) on core.stock_cost_layer to cmd_stock;
+-- the status of a lot or serial (a recall) is configuration of the tenant
+grant update (status, expiry_date, production_date, supplier_ref, row_version, updated_at, updated_by) on core.item_tracking to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0059', 'item tracking, FIFO cost layers, layer consumption and layer adjustments')
+on conflict (version) do nothing;
+
+-- ==================== 0060_reservations_and_landed_costs.sql ====================
+-- 0060 reservations and landed costs (10, 4.5, 4.7, 6.5, 6.6, 6.8): stock_reservation with its events (the reserved quantity is the sum of the events), landed_cost_allocation with its lines
+-- (an allocation is the STOCK_COST_ADJUSTMENT document that raises the cost of receipt lines by a cost on LANDED_COST_CLEARING, a mirror allocation reverses it). All insert-only but the
+-- status of an allocation (POSTED to REVERSED), which is an S column. The reservation and landed cost commands run as the stock role, under the item locks of 6.4.
+
+create table if not exists core.stock_reservation (
+    tenant_id       uuid not null references platform.tenant (tenant_id),
+    company_id      uuid not null,
+    reservation_id  uuid not null default gen_random_uuid(),
+    item_id         uuid not null,
+    warehouse_id    uuid not null,
+    tracking_id     uuid,
+    demand_ref_type core.code not null check (demand_ref_type in ('ORDER_LINE', 'MANUAL')),
+    demand_ref      varchar(100) not null,
+    unit_code       varchar(3) not null references platform.ref_unit (unit_code),
+    created_at      timestamptz not null default now(),
+    created_by      varchar(100) not null,
+    correlation_id  varchar(100) not null,
+    idempotency_key varchar(100) not null,
+    primary key (tenant_id, company_id, reservation_id),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, item_id) references core.item (tenant_id, item_id),
+    foreign key (tenant_id, company_id, warehouse_id) references core.warehouse (tenant_id, company_id, warehouse_id),
+    foreign key (tenant_id, item_id, tracking_id) references core.item_tracking (tenant_id, item_id, tracking_id)
+);
+create index if not exists stock_reservation_key on core.stock_reservation (tenant_id, company_id, item_id, warehouse_id);
+
+create table if not exists core.stock_reservation_event (
+    tenant_id         uuid not null,
+    company_id        uuid not null,
+    reservation_id    uuid not null,
+    event_no          int not null check (event_no >= 1),
+    event_type        core.code not null check (event_type in ('CREATE', 'INCREASE', 'DECREASE', 'RELEASE', 'CONSUME')),
+    base_quantity     numeric(19,6) not null check (base_quantity <> 0),
+    event_at          timestamptz not null default now(),
+    event_by          varchar(100) not null,
+    reason_code       core.code,
+    stock_document_id uuid,
+    primary key (tenant_id, company_id, reservation_id, event_no),
+    foreign key (tenant_id, company_id, reservation_id) references core.stock_reservation (tenant_id, company_id, reservation_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    check ((event_type = 'CONSUME') = (stock_document_id is not null)),
+    check ((event_type in ('CREATE', 'INCREASE')) = (base_quantity > 0))
+);
+
+create table if not exists core.landed_cost_allocation (
+    tenant_id                 uuid not null,
+    company_id                uuid not null,
+    allocation_id             uuid not null default gen_random_uuid(),
+    stock_document_id         uuid not null,
+    cost_source_document_id   uuid not null,
+    cost_source_line_no       int not null,
+    allocation_method         core.code not null check (allocation_method in ('VALUE', 'QUANTITY', 'WEIGHT', 'VOLUME')),
+    total_cost_lc             numeric(19,4) not null check (total_cost_lc <> 0),
+    reversal_of_allocation_id uuid,
+    reason_code               core.code,
+    status                    core.code not null default 'POSTED' check (status in ('POSTED', 'REVERSED', 'MIRROR')),   -- S
+    created_at                timestamptz not null default now(),
+    created_by                varchar(100) not null,
+    primary key (tenant_id, company_id, allocation_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, cost_source_document_id, cost_source_line_no) references core.journal_line (tenant_id, company_id, document_id, line_no),
+    foreign key (tenant_id, company_id, reversal_of_allocation_id) references core.landed_cost_allocation (tenant_id, company_id, allocation_id),
+    check ((status = 'MIRROR') = (reversal_of_allocation_id is not null))
+);
+create index if not exists landed_cost_allocation_source on core.landed_cost_allocation (tenant_id, company_id, cost_source_document_id, cost_source_line_no);
+
+create table if not exists core.landed_cost_allocation_line (
+    tenant_id          uuid not null,
+    company_id         uuid not null,
+    allocation_id      uuid not null,
+    line_no            int not null check (line_no >= 1),
+    receipt_document_id uuid not null,
+    receipt_line_no    int not null,
+    allocated_cost_lc  numeric(19,4) not null,
+    on_hand_part_lc    numeric(19,4) not null,
+    consumed_part_lc   numeric(19,4) not null,
+    primary key (tenant_id, company_id, allocation_id, line_no),
+    foreign key (tenant_id, company_id, allocation_id) references core.landed_cost_allocation (tenant_id, company_id, allocation_id),
+    foreign key (tenant_id, company_id, receipt_document_id, receipt_line_no) references core.stock_movement (tenant_id, company_id, stock_document_id, line_no),
+    check (on_hand_part_lc + consumed_part_lc = allocated_cost_lc)
+);
+
+create or replace function core.guard_landed_cost_allocation() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'status') is distinct from (to_jsonb(old) - 'status') then
+        raise exception 'landed_cost_allocation: only the status changes' using errcode = '23000';
+    end if;
+    if not (old.status = 'POSTED' and new.status = 'REVERSED') then
+        raise exception 'landed_cost_allocation: the status only changes from POSTED to REVERSED' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists landed_cost_allocation_guard on core.landed_cost_allocation;
+create trigger landed_cost_allocation_guard before update on core.landed_cost_allocation for each row execute function core.guard_landed_cost_allocation();
+
+do $$
+declare t text;
+begin
+    foreach t in array array['stock_reservation', 'stock_reservation_event', 'landed_cost_allocation', 'landed_cost_allocation_line'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+        if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+        if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+        execute format('grant insert on core.%I to cmd_stock', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+        execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+        execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+        execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+    end loop;
+    foreach t in array array['stock_reservation', 'stock_reservation_event', 'landed_cost_allocation_line'] loop
+        execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+        execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    end loop;
+end $$;
+grant update (status) on core.landed_cost_allocation to cmd_stock;
+
+insert into platform.schema_migration (version, description)
+values ('0060', 'stock reservations with events, landed cost allocations with lines')
+on conflict (version) do nothing;
+
+-- ==================== 0061_receipt_supplier.sql ====================
+-- 0061: the supplier of a receipt without an order (11, 7.2, D3; F-IMPL-100).
+-- stock-documents:post takes an optional supplier_partner_id on a RECEIPT. It is a reference, not an L1 column: it is outside the row hash like header_text, and it is written
+-- with the insert and never changed. purchase-invoices:post checks it against the supplier of the invoice (MATCH.NO_RECEIPT). A receipt posted without a supplier cannot be checked.
+alter table core.stock_document add column if not exists supplier_partner_id uuid;
+
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'stock_document_supplier_fk') then
+        alter table core.stock_document
+            add constraint stock_document_supplier_fk foreign key (tenant_id, supplier_partner_id) references core.business_partner (tenant_id, partner_id);
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'stock_document_supplier_receipt_only') then
+        alter table core.stock_document
+            add constraint stock_document_supplier_receipt_only check (supplier_partner_id is null or document_type = 'STOCK_RECEIPT');
+    end if;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0061', 'supplier of a receipt without an order on stock_document')
+on conflict (version) do nothing;
+
+-- ==================== 0062_credit_note_invoice_per_line.sql ====================
+-- 0062: a supplier credit note across several invoices (11, 7.3; F-IMPL-104).
+-- A credit line names the invoice it credits: purchase_invoice_line.credits_purchase_invoice_id. The header column credits_invoice_id keeps the invoice named in the command (the first one),
+-- so the check of 0046 holds. Rows written before this migration have no value: their invoice is the one of the header (coalesce in the reads).
+alter table core.purchase_invoice_line add column if not exists credits_purchase_invoice_id uuid;
+
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'purchase_invoice_line_credits_invoice_fk') then
+        alter table core.purchase_invoice_line
+            add constraint purchase_invoice_line_credits_invoice_fk foreign key (tenant_id, company_id, credits_purchase_invoice_id)
+            references core.purchase_invoice (tenant_id, company_id, purchase_invoice_id);
+    end if;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0062', 'purchase credit note lines name the invoice they credit')
+on conflict (version) do nothing;
+
+-- ==================== 0063_dropship_confirmation.sql ====================
+-- 0063 dropship confirmations (11, 5.3, 6.6; F-IMPL-105): the supplier ships to the customer, the confirmation counts as delivered on the sales line and as received on the linked purchase line.
+-- One row per confirmed line, a node of the FULFILMENT chain of 0039 (the chain now runs over the seven tables). The row carries the derived DROPSHIP_COST journal (Dr COGS, Cr DROPSHIP_CLEARING) in
+-- journal_document_id, and its row_hash is the detail_digest of that journal. Insert-only: a reversal inserts a mirror row with a negative quantity and sets the status of the original (S).
+-- Not here: the invoicing of a dropship line (sales invoice policy DELIVERED, supplier invoice matching), returns of a confirmation.
+
+create table if not exists core.dropship_confirmation (
+    tenant_id                    uuid not null references platform.tenant (tenant_id),
+    company_id                   uuid not null,
+    dropship_confirmation_id     uuid not null default gen_random_uuid(),
+    confirmation_number          varchar(50) not null,
+    number_series_id             uuid not null,
+    fiscal_year                  int not null,
+    sequence_no                  bigint not null,
+    confirmation_date            date not null,
+    customer_partner_id          uuid not null,
+    supplier_partner_id          uuid not null,
+    sales_order_id               uuid not null,
+    sales_order_line_no          int not null,
+    purchase_order_id            uuid not null,
+    purchase_order_line_no       int not null,
+    item_id                      uuid not null,
+    quantity                     numeric(19,6) not null,
+    unit_code                    varchar(3) not null references platform.ref_unit (unit_code),
+    base_quantity                numeric(19,6) not null,
+    supplier_shipment_reference  varchar(100),
+    carrier_reference            varchar(100),
+    journal_document_id          uuid not null,
+    value_lc                     numeric(19,4) not null,
+    status                       core.code not null default 'posted' check (status in ('posted', 'reversed')),     -- S, outside the hash
+    reversal_of_confirmation_id  uuid,
+    reason_code                  core.code,
+    origin                       core.code not null default 'LIVE' check (origin in ('LIVE', 'MIGRATED')),
+    migration_batch_id           uuid,
+    source_system                core.code not null,
+    source_document_ref          varchar(100),
+    posted_at                    timestamptz not null,
+    posted_by                    varchar(100) not null,
+    correlation_id               varchar(100) not null,
+    idempotency_key              varchar(100) not null,
+    chain_seq                    bigint not null check (chain_seq >= 1),
+    prev_hash                    core.hash32 not null,
+    row_hash                     core.hash32 not null,
+    line_digest                  core.hash32 not null,
+    hash_version                 smallint not null check (hash_version = 2),
+    primary key (tenant_id, company_id, dropship_confirmation_id),
+    unique (tenant_id, company_id, number_series_id, fiscal_year, sequence_no),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, company_id, chain_seq),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, customer_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, supplier_partner_id) references core.business_partner (tenant_id, partner_id),
+    foreign key (tenant_id, company_id, sales_order_id, sales_order_line_no) references core.sales_order_line (tenant_id, company_id, sales_order_id, line_no),
+    foreign key (tenant_id, company_id, purchase_order_id, purchase_order_line_no) references core.purchase_order_line (tenant_id, company_id, purchase_order_id, line_no),
+    foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id),
+    foreign key (tenant_id, company_id, reversal_of_confirmation_id) references core.dropship_confirmation (tenant_id, company_id, dropship_confirmation_id),
+    check ((origin = 'MIGRATED') = (migration_batch_id is not null))
+);
+create index if not exists dropship_confirmation_sales_line on core.dropship_confirmation (tenant_id, company_id, sales_order_id, sales_order_line_no);
+create index if not exists dropship_confirmation_purchase_line on core.dropship_confirmation (tenant_id, company_id, purchase_order_id, purchase_order_line_no);
+
+-- the returns of a confirmation (0041) refer to it
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'sales_return_line_dropship_fk') then
+        alter table core.sales_return_line add constraint sales_return_line_dropship_fk foreign key (tenant_id, company_id, dropship_confirmation_id)
+            references core.dropship_confirmation (tenant_id, company_id, dropship_confirmation_id);
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'purchase_return_line_dropship_fk') then
+        alter table core.purchase_return_line add constraint purchase_return_line_dropship_fk foreign key (tenant_id, company_id, dropship_confirmation_id)
+            references core.dropship_confirmation (tenant_id, company_id, dropship_confirmation_id);
+    end if;
+end $$;
+
+-- the FULFILMENT chain over the seven tables
+create or replace function core.fulfilment_nodes(p_tenant uuid, p_company uuid) returns table (chain_seq bigint, row_hash bytea) language sql stable as $$
+    select chain_seq, row_hash from core.sales_delivery where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.purchase_receipt where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.sales_return where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.purchase_return where tenant_id = p_tenant and company_id = p_company
+    union all select chain_seq, row_hash from core.dropship_confirmation where tenant_id = p_tenant and company_id = p_company
+$$;
+
+do $$
+declare t text := 'dropship_confirmation';
+begin
+    execute format('drop trigger if exists %I on core.%I', t || '_chain', t);
+    execute format('create constraint trigger %I after insert on core.%I deferrable initially deferred for each row execute function core.check_fulfilment_chain()', t || '_chain', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_guard', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.guard_fulfilment_header()', t || '_guard', t);
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_stock', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+grant update (status) on core.dropship_confirmation to cmd_stock;
+
+insert into platform.schema_migration (version, description)
+values ('0063', 'dropship confirmations, a node of the FULFILMENT chain')
+on conflict (version) do nothing;
+
+-- ==================== 0064_fulfilment_progress_views.sql ====================
+-- 0064 the views of the progress of an order line and a grant (11, 4.3; F-IMPL-105). 0063 was applied without them: they are here instead of in an edited 0063.
+
+-- what a side has done of an order line (11, 4.3): deliveries and confirmations on the sales side, receipts and confirmations on the purchase side, mirror rows with their negative quantities included
+create or replace view core.sales_fulfilment_line with (security_invoker = true) as
+    select tenant_id, company_id, sales_order_id, sales_order_line_no, base_quantity from core.sales_delivery_line
+    union all select tenant_id, company_id, sales_order_id, sales_order_line_no, base_quantity from core.dropship_confirmation;
+create or replace view core.purchase_fulfilment_line with (security_invoker = true) as
+    select tenant_id, company_id, purchase_order_id, purchase_order_line_no, base_quantity from core.purchase_receipt_line
+    union all select tenant_id, company_id, purchase_order_id, purchase_order_line_no, base_quantity from core.dropship_confirmation;
+grant select on core.sales_fulfilment_line, core.purchase_fulfilment_line to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order;
+-- the confirmation posts its journal through the general poster, which marks the rates it used (ADR-019)
+grant update (first_used_at) on core.exchange_rate to cmd_stock;
+
+insert into platform.schema_migration (version, description)
+values ('0064', 'views of the fulfilment progress of order lines, update grant on exchange_rate for the stock role')
+on conflict (version) do nothing;
+
+-- ==================== 0065_order_address_snapshot.sql ====================
+-- 0065 order address snapshots (11, 4.5, 4.7; F-IMPL-106): the addresses of an order as they were at placement, copied from the partner or given by the caller.
+-- Personal data (07, Q3). One row per order and role, written with the order and never changed except by the retention job (retention_until is an S column, outside any hash; the job that
+-- anonymises the snapshot is not built). The country stays for tax evidence. Reads of it are logged as read access to the field group ORDER_ADDRESS (09, 5.2, 0033).
+
+create table if not exists core.order_address_snapshot (
+    tenant_id           uuid not null references platform.tenant (tenant_id),
+    company_id          uuid not null,
+    order_kind          core.code not null check (order_kind in ('SALES', 'PURCHASE')),
+    order_id            uuid not null,
+    address_role        core.code not null check (address_role in ('SHIP_TO', 'BILL_TO', 'SHIP_FROM')),
+    name                varchar(200),
+    address_line_1      varchar(200),
+    address_line_2      varchar(200),
+    postal_code         varchar(20),
+    city                varchar(100),
+    country_code        char(2) not null references platform.ref_country (country_code),
+    contact_reference   varchar(200),
+    copied_from_partner boolean not null,
+    retention_until     date,                                  -- S
+    primary key (tenant_id, company_id, order_kind, order_id, address_role),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id)
+);
+
+alter table core.order_address_snapshot enable row level security;
+alter table core.order_address_snapshot force row level security;
+do $$ begin
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = 'order_address_snapshot' and policyname = 'tenant_isolation') then
+        create policy tenant_isolation on core.order_address_snapshot using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id());
+    end if;
+end $$;
+revoke all on core.order_address_snapshot from public;
+grant select on core.order_address_snapshot to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order;
+grant insert on core.order_address_snapshot to cmd_order;
+grant update (retention_until) on core.order_address_snapshot to cmd_retention;
+-- the order command copies the address of the partner at placement (11, 4.7)
+grant select (partner_id, tenant_id, legal_name, address_line_1, address_line_2, postal_code, city, country_code, contact_person) on core.business_partner_pii to cmd_order;
+
+-- the address columns are frozen once written: only the retention date changes (the retention job anonymises through its own function, not built)
+create or replace function core.guard_order_address_snapshot() returns trigger language plpgsql as $$
+begin
+    if (to_jsonb(new) - 'retention_until') is distinct from (to_jsonb(old) - 'retention_until') then
+        raise exception 'order_address_snapshot: an address cannot change after placement' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists order_address_snapshot_guard on core.order_address_snapshot;
+create trigger order_address_snapshot_guard before update on core.order_address_snapshot for each row execute function core.guard_order_address_snapshot();
+drop trigger if exists order_address_snapshot_no_delete on core.order_address_snapshot;
+create trigger order_address_snapshot_no_delete before delete on core.order_address_snapshot for each row execute function core.reject_delete();
+drop trigger if exists order_address_snapshot_no_truncate on core.order_address_snapshot;
+create trigger order_address_snapshot_no_truncate before truncate on core.order_address_snapshot for each statement execute function core.reject_delete();
+
+insert into platform.schema_migration (version, description)
+values ('0065', 'order address snapshots')
+on conflict (version) do nothing;
+
+-- ==================== 0066_order_reservations.sql ====================
+-- 0066 reservations in the order flows (11, 3.1, 6.2, 6.3; 10, 4.5; F-IMPL-107): sales-orders:create reserves best effort when the company setting auto_reserve is on, a delivery consumes the reservation
+-- of its order line, a short-close, a cancellation, a change of warehouse or a smaller quantity release or reduce it. The order role writes the reservation records and, like every command that
+-- touches an item, locks its item_company row first (10, 6.4). It has no update right on the table, so the lock is taken through a function that runs with the right of its owner and only for the
+-- tenant of the session.
+
+create or replace function core.lock_item_company(p_company uuid, p_item uuid) returns void language plpgsql security definer set search_path = core, pg_temp as $$
+begin
+    perform 1 from core.item_company where tenant_id = core.current_tenant_id() and company_id = p_company and item_id = p_item for update;
+end $$;
+revoke all on function core.lock_item_company(uuid, uuid) from public;
+grant execute on function core.lock_item_company(uuid, uuid) to cmd_order;
+
+grant insert on core.stock_reservation, core.stock_reservation_event to cmd_order;
+
+insert into platform.schema_migration (version, description)
+values ('0066', 'reservations in the order flows: item lock function and insert rights of the order role')
+on conflict (version) do nothing;
+
+-- ==================== 0067_purchase_invoice_dropship_link.sql ====================
+-- 0067 supplier invoice matching of a dropship confirmation (11, 5.3, 6.6, 7.2; F-IMPL-110): a link row of a purchase invoice names the confirmation it matches, as a receipt line is named
+-- by receipt_id, or a direct receipt by stock_document_id. The match clears the DROPSHIP_CLEARING credit of the confirmation and posts the whole price difference to COGS (dropship_part_lc).
+alter table core.purchase_invoice_line add column if not exists dropship_confirmation_id uuid;
+
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'purchase_invoice_line_dropship_fk') then
+        alter table core.purchase_invoice_line add constraint purchase_invoice_line_dropship_fk foreign key (tenant_id, company_id, dropship_confirmation_id)
+            references core.dropship_confirmation (tenant_id, company_id, dropship_confirmation_id);
+    end if;
+end $$;
+create index if not exists purchase_invoice_line_dropship on core.purchase_invoice_line (tenant_id, company_id, dropship_confirmation_id) where dropship_confirmation_id is not null;
+
+insert into platform.schema_migration (version, description)
+values ('0067', 'purchase invoice lines name the dropship confirmation they match')
+on conflict (version) do nothing;
+
+-- ==================== 0068_dropship_returns.sql ====================
+-- 0068 returns of dropship confirmations (11, 5.4, 5.6; F-IMPL-112): a sales return or a purchase return names the confirmation it returns instead of a delivery or receipt line, and has no stock
+-- document. The sales return carries the derived journal (Dr DROPSHIP_CLEARING, Cr COGS at the share of the value of the confirmation); the purchase return is a record of the goods that went back
+-- to the supplier. The journal of a return is named by journal_document_id of the header, as the stock document of a stock return is by stock_document_id.
+
+alter table core.sales_return add column if not exists journal_document_id uuid;
+alter table core.purchase_return add column if not exists journal_document_id uuid;
+
+alter table core.sales_return_line alter column delivery_id drop not null;
+alter table core.sales_return_line alter column delivery_line_no drop not null;
+alter table core.purchase_return_line alter column receipt_id drop not null;
+alter table core.purchase_return_line alter column receipt_line_no drop not null;
+
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'sales_return_journal_fk') then
+        alter table core.sales_return add constraint sales_return_journal_fk foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id);
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'purchase_return_journal_fk') then
+        alter table core.purchase_return add constraint purchase_return_journal_fk foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id);
+    end if;
+    -- a line returns a delivery line or receipt line, or a confirmation
+    if not exists (select 1 from pg_constraint where conname = 'sales_return_line_source') then
+        alter table core.sales_return_line add constraint sales_return_line_source
+            check ((delivery_id is null) = (delivery_line_no is null) and ((delivery_id is not null) <> (dropship_confirmation_id is not null)));
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'purchase_return_line_source') then
+        alter table core.purchase_return_line add constraint purchase_return_line_source
+            check ((receipt_id is null) = (receipt_line_no is null) and ((receipt_id is not null) <> (dropship_confirmation_id is not null)));
+    end if;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0068', 'returns of dropship confirmations: no delivery or receipt line, the journal of the return')
+on conflict (version) do nothing;
+
+-- ==================== 0069_dropship_return_pair.sql ====================
+-- 0069 the pair of returns of a dropship confirmation (11, 5.4, 5.6; F-IMPL-126): a sales return and a purchase return that return the same confirmation are linked, so that either reversal
+-- command reverses both in one transaction. The link is a row of its own (the return headers are in the hash of the FULFILMENT chain and change only their status), written when the second
+-- return of the pair is posted, never changed and never deleted. A return is in one pair at most.
+
+create table if not exists core.dropship_return_pair (
+    tenant_id          uuid not null references platform.tenant (tenant_id),
+    company_id         uuid not null,
+    sales_return_id    uuid not null,
+    purchase_return_id uuid not null,
+    created_at         timestamptz not null default now(),
+    created_by         varchar(100) not null,
+    primary key (tenant_id, company_id, sales_return_id),
+    unique (tenant_id, company_id, purchase_return_id),
+    foreign key (tenant_id, company_id, sales_return_id) references core.sales_return (tenant_id, company_id, return_id),
+    foreign key (tenant_id, company_id, purchase_return_id) references core.purchase_return (tenant_id, company_id, return_id)
+);
+
+do $$
+declare t text := 'dropship_return_pair';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_stock', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0069', 'the pair of returns of a dropship confirmation')
+on conflict (version) do nothing;
+
+-- ==================== 0070_anchor_job.sql ====================
+-- 0070 anchors (02, 9.5, 06, 7.3, 20, 9): the anchor job role, and a lock function that share-locks every chain head of a company.
+-- anchors:create runs as the closing role, which holds INSERT on chain_anchor since 0029 but may lock only its own heads for update (0006): the function
+-- locks all heads in share mode in the sorted order of 04, 6.3 (chain type, scope_key) and returns nothing, so the digest of an anchor matches a committed head.
+-- The job role stamps: it reads the PENDING anchors and sets the S columns once (the guard of 0029 enforces PENDING to STAMPED), and it writes the audit
+-- event of a failed attempt (20, 9: a failed attempt is logged as an audit event). It moves no chain head and no number counter.
+
+do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'cmd_anchor') then
+        create role cmd_anchor nologin;
+    end if;
+end $$;
+grant cmd_anchor to core_job;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'core_app') then grant cmd_anchor to core_app; end if;
+    if exists (select 1 from pg_roles where rolname = 'postgres') then grant cmd_anchor to postgres; end if;
+end $$;
+grant usage on schema platform, core to cmd_anchor;
+grant select on core.chain_anchor, core.company, core.outbox_head to cmd_anchor;
+grant select, insert on core.outbox_event to cmd_anchor;
+grant update (last_position) on core.outbox_head to cmd_anchor;
+grant update (anchor_state, timestamp_token, tsa_id, stamped_at, anchor_ref) on core.chain_anchor to cmd_anchor;
+
+create or replace function core.lock_all_heads_share(p_company_id uuid) returns void language plpgsql security definer set search_path = core, pg_temp as $$
+begin
+    perform 1 from core.chain_head h
+     where h.tenant_id = core.current_tenant_id() and h.company_id = p_company_id
+     order by h.chain_type, h.scope_key for share;
+end $$;
+revoke all on function core.lock_all_heads_share(uuid) from public;
+grant execute on function core.lock_all_heads_share(uuid) to cmd_closing;
+
+insert into platform.schema_migration (version, description)
+values ('0070', 'anchor job: the role cmd_anchor and core.lock_all_heads_share')
+on conflict (version) do nothing;
+
+-- ==================== 0071_legal_holds.sql ====================
+-- 0071 legal holds (12, 2.1 tables 2 and 3, 4.4, 13): legal_hold and legal_hold_document. A hold has a scope (TENANT, COMPANY, PARTNER or DOCUMENT_SET) and stays ACTIVE
+-- until it is released, once. The anonymisation job skips what an active hold covers (built with the job), and a hold blocks the deletion of the tenant (6.3). The commands
+-- run under the configuration role, like the retention rules: command log, outbox audit event, idempotency by key. Only the S columns of a hold change (status, release),
+-- and nothing is deleted.
+
+create table if not exists core.legal_hold (
+    tenant_id      uuid not null references platform.tenant (tenant_id),
+    hold_id        uuid not null default gen_random_uuid(),
+    scope          core.code not null check (scope in ('TENANT', 'COMPANY', 'PARTNER', 'DOCUMENT_SET')),
+    company_id     uuid,
+    partner_id     uuid,
+    reason         varchar(500) not null,
+    authority      varchar(200) not null,
+    case_reference varchar(100) not null,
+    placed_by      varchar(100) not null,
+    placed_at      timestamptz not null default now(),
+    status         core.code not null default 'ACTIVE' check (status in ('ACTIVE', 'RELEASED')),   -- S
+    released_by    varchar(100),                                                                   -- S
+    released_at    timestamptz,                                                                    -- S
+    release_reason varchar(500),                                                                   -- S
+    primary key (tenant_id, hold_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, partner_id) references core.business_partner (tenant_id, partner_id),
+    check ((scope = 'TENANT' and company_id is null and partner_id is null)
+        or (scope = 'COMPANY' and company_id is not null and partner_id is null)
+        or (scope = 'PARTNER' and partner_id is not null and company_id is null)
+        or (scope = 'DOCUMENT_SET' and company_id is not null and partner_id is null)),
+    check ((status = 'RELEASED') = (released_at is not null and released_by is not null and release_reason is not null))
+);
+create index if not exists legal_hold_status on core.legal_hold (tenant_id, status, scope);
+
+create table if not exists core.legal_hold_document (
+    tenant_id   uuid not null,
+    hold_id     uuid not null,
+    company_id  uuid not null,
+    document_id uuid not null,
+    added_by    varchar(100) not null,
+    added_at    timestamptz not null default now(),
+    primary key (tenant_id, hold_id, company_id, document_id),
+    foreign key (tenant_id, hold_id) references core.legal_hold (tenant_id, hold_id),
+    foreign key (tenant_id, company_id, document_id) references core.journal_document (tenant_id, company_id, document_id)
+);
+create index if not exists legal_hold_document_doc on core.legal_hold_document (tenant_id, company_id, document_id);
+
+-- the S columns change once, ACTIVE to RELEASED. A DOCUMENT_SET hold takes documents of its own company only, and only while it is active.
+create or replace function core.guard_legal_hold() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'DELETE' then
+        raise exception 'core.legal_hold has no hard delete' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - array['status', 'released_by', 'released_at', 'release_reason'])
+       is distinct from (to_jsonb(old) - array['status', 'released_by', 'released_at', 'release_reason']) then
+        raise exception 'legal_hold: only the release changes' using errcode = '23000';
+    end if;
+    if not (old.status = 'ACTIVE' and new.status = 'RELEASED') then
+        raise exception 'legal_hold: the state changes once, from ACTIVE to RELEASED' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists legal_hold_guard on core.legal_hold;
+create trigger legal_hold_guard before update or delete on core.legal_hold for each row execute function core.guard_legal_hold();
+drop trigger if exists legal_hold_no_truncate on core.legal_hold;
+create trigger legal_hold_no_truncate before truncate on core.legal_hold for each statement execute function core.reject_delete();
+
+create or replace function core.guard_legal_hold_document() returns trigger language plpgsql as $$
+declare h core.legal_hold%rowtype;
+begin
+    select * into h from core.legal_hold where tenant_id = new.tenant_id and hold_id = new.hold_id;
+    if h.scope <> 'DOCUMENT_SET' then
+        raise exception 'legal_hold_document: only a DOCUMENT_SET hold has documents' using errcode = '23000';
+    end if;
+    if h.status <> 'ACTIVE' then
+        raise exception 'legal_hold_document: the hold is released' using errcode = '23000';
+    end if;
+    if h.company_id <> new.company_id then
+        raise exception 'legal_hold_document: the document is of another company than the hold' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists legal_hold_document_guard on core.legal_hold_document;
+create trigger legal_hold_document_guard before insert on core.legal_hold_document for each row execute function core.guard_legal_hold_document();
+drop trigger if exists legal_hold_document_append_only on core.legal_hold_document;
+create trigger legal_hold_document_append_only before update or delete on core.legal_hold_document for each row execute function core.reject_change();
+drop trigger if exists legal_hold_document_no_truncate on core.legal_hold_document;
+create trigger legal_hold_document_no_truncate before truncate on core.legal_hold_document for each statement execute function core.reject_change();
+
+do $$
+declare t text; r text;
+begin
+    foreach t in array array['legal_hold', 'legal_hold_document'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        foreach r in array array['cmd_read', 'cmd_config', 'cmd_period', 'cmd_post', 'cmd_clearing', 'cmd_retention', 'cmd_closing', 'cmd_stock', 'cmd_order', 'cmd_migration'] loop
+            if exists (select 1 from pg_roles where rolname = r) then execute format('grant select on core.%I to %I', t, r); end if;
+        end loop;
+        execute format('grant insert on core.%I to cmd_config', t);
+    end loop;
+end $$;
+grant update (status, released_by, released_at, release_reason) on core.legal_hold to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0071', 'legal holds: legal_hold and legal_hold_document')
+on conflict (version) do nothing;
+
+-- ==================== 0072_anonymisation_run.sql ====================
+-- 0072 anonymisation run, target A (12, 4.3 A, 4.5; F-IMPL-131): the runs of the retention job and what they did, and the overwrite of the personal fields of the document legal
+-- snapshot and the order address snapshot once their retention date has passed and no active hold covers them (4.4). The overwrite is the legal L1 exception of 4.3: it is done by the
+-- retention role only, once per snapshot, and is logged with the reason SYSTEM, field names only. Partner anonymisation (target B) is not part of this migration.
+
+alter table core.tenant_setting add column if not exists anonymisation_dry_run_weeks int not null default 4 check (anonymisation_dry_run_weeks >= 0);
+
+create table if not exists core.anonymisation_run (
+    tenant_id              uuid not null references platform.tenant (tenant_id),
+    run_id                 uuid not null default gen_random_uuid(),
+    run_type               core.code not null check (run_type in ('SCHEDULED', 'REQUESTED')),
+    mode                   core.code not null check (mode in ('DRY_RUN', 'EXECUTE')),
+    scope                  jsonb not null default '{}'::jsonb,
+    idempotency_key        varchar(100) not null,
+    requested_by           varchar(100) not null,
+    correlation_id         varchar(100) not null,
+    started_at             timestamptz not null default now(),
+    completed_at           timestamptz,                                     -- S
+    status                 core.code not null default 'RUNNING' check (status in ('RUNNING', 'COMPLETE', 'FAILED')),   -- S
+    snapshots_anonymised   int not null default 0,                          -- S
+    partners_anonymised    int not null default 0,                          -- S
+    skipped_hold           int not null default 0,                          -- S
+    skipped_retention      int not null default 0,                          -- S
+    skipped_open_items     int not null default 0,                          -- S
+    failed                 int not null default 0,                          -- S
+    outbox_events_purged   int not null default 0,                          -- S
+    primary key (tenant_id, run_id),
+    unique (tenant_id, idempotency_key),
+    check ((status = 'RUNNING') = (completed_at is null))
+);
+create index if not exists anonymisation_run_time on core.anonymisation_run (tenant_id, started_at);
+
+create table if not exists core.anonymisation_run_item (
+    tenant_id    uuid not null,
+    run_id       uuid not null,
+    item_no      int not null,
+    entity_type  core.code not null check (entity_type in ('PARTNER', 'LEGAL_SNAPSHOT', 'ADDRESS_SNAPSHOT')),
+    entity_id    varchar(200) not null,
+    company_id   uuid,
+    field_groups text[] not null default '{}',
+    outcome      core.code not null check (outcome in ('ANONYMISED', 'SKIPPED_HOLD', 'SKIPPED_RETENTION', 'SKIPPED_OPEN_ITEMS', 'SKIPPED_ACTIVE', 'SKIPPED_REQUEST', 'FAILED')),
+    reason_code  core.code,
+    primary key (tenant_id, run_id, item_no),
+    foreign key (tenant_id, run_id) references core.anonymisation_run (tenant_id, run_id)
+);
+
+-- a run changes its S columns while it runs and is final once it is COMPLETE or FAILED
+create or replace function core.guard_anonymisation_run() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'DELETE' then raise exception 'core.anonymisation_run has no hard delete' using errcode = '23000'; end if;
+    if (to_jsonb(new) - array['completed_at', 'status', 'snapshots_anonymised', 'partners_anonymised', 'skipped_hold', 'skipped_retention', 'skipped_open_items', 'failed', 'outbox_events_purged'])
+       is distinct from (to_jsonb(old) - array['completed_at', 'status', 'snapshots_anonymised', 'partners_anonymised', 'skipped_hold', 'skipped_retention', 'skipped_open_items', 'failed', 'outbox_events_purged']) then
+        raise exception 'anonymisation_run: only the result columns change' using errcode = '23000';
+    end if;
+    if old.status <> 'RUNNING' then raise exception 'anonymisation_run: a finished run does not change' using errcode = '23000'; end if;
+    return new;
+end $$;
+drop trigger if exists anonymisation_run_guard on core.anonymisation_run;
+create trigger anonymisation_run_guard before update or delete on core.anonymisation_run for each row execute function core.guard_anonymisation_run();
+drop trigger if exists anonymisation_run_no_truncate on core.anonymisation_run;
+create trigger anonymisation_run_no_truncate before truncate on core.anonymisation_run for each statement execute function core.reject_delete();
+drop trigger if exists anonymisation_run_item_append_only on core.anonymisation_run_item;
+create trigger anonymisation_run_item_append_only before update or delete on core.anonymisation_run_item for each row execute function core.reject_change();
+drop trigger if exists anonymisation_run_item_no_truncate on core.anonymisation_run_item;
+create trigger anonymisation_run_item_no_truncate before truncate on core.anonymisation_run_item for each statement execute function core.reject_change();
+
+do $$
+declare t text; r text;
+begin
+    foreach t in array array['anonymisation_run', 'anonymisation_run_item'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        foreach r in array array['cmd_read', 'cmd_config', 'cmd_period', 'cmd_post', 'cmd_clearing', 'cmd_retention', 'cmd_closing', 'cmd_stock', 'cmd_order', 'cmd_migration'] loop
+            if exists (select 1 from pg_roles where rolname = r) then execute format('grant select on core.%I to %I', t, r); end if;
+        end loop;
+        execute format('grant insert on core.%I to cmd_retention', t);
+    end loop;
+end $$;
+grant update (completed_at, status, snapshots_anonymised, partners_anonymised, skipped_hold, skipped_retention, skipped_open_items, failed, outbox_events_purged)
+    on core.anonymisation_run to cmd_retention;
+
+-- the retention role writes audit events and the logs of the overwrite
+grant select, insert on core.outbox_event to cmd_retention;
+grant update (last_position) on core.outbox_head to cmd_retention;
+grant select on core.outbox_head to cmd_retention;
+grant insert on core.order_change_log to cmd_retention;
+grant select on core.legal_hold, core.legal_hold_document, core.company to cmd_retention;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- document_legal_snapshot: the retention role overwrites the personal columns once (4.3, legal L1 exception). Nobody else changes the row, nobody deletes it.
+-- ---------------------------------------------------------------------------------------------------------
+create or replace function core.guard_document_legal_snapshot() returns trigger language plpgsql as $$
+declare personal text[] := array['legal_name', 'address_line_1', 'address_line_2', 'postal_code', 'city', 'partner_vat_id', 'electronic_address', 'electronic_address_scheme', 'legal_registration_id', 'anonymised_at'];
+begin
+    if tg_op = 'DELETE' then raise exception 'core.document_legal_snapshot has no hard delete' using errcode = '23000'; end if;
+    if not pg_has_role(current_user, 'cmd_retention', 'member') then
+        raise exception 'document_legal_snapshot: only the retention job changes a snapshot' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - personal) is distinct from (to_jsonb(old) - personal) then
+        raise exception 'document_legal_snapshot: only the personal columns and anonymised_at change' using errcode = '23000';
+    end if;
+    if old.anonymised_at is not null or new.anonymised_at is null then
+        raise exception 'document_legal_snapshot: a snapshot is anonymised once' using errcode = '23000';
+    end if;
+    if new.legal_name is not null or new.address_line_1 is not null or new.address_line_2 is not null or new.postal_code is not null or new.city is not null
+       or new.partner_vat_id is not null or new.electronic_address is not null or new.electronic_address_scheme is not null or new.legal_registration_id is not null then
+        raise exception 'document_legal_snapshot: the personal columns are cleared' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists document_legal_snapshot_append_only on core.document_legal_snapshot;
+
+-- the name stays, as tests and checks tamper with the snapshot by it
+create trigger document_legal_snapshot_append_only before update or delete on core.document_legal_snapshot for each row execute function core.guard_document_legal_snapshot();
+grant update (legal_name, address_line_1, address_line_2, postal_code, city, partner_vat_id, electronic_address, electronic_address_scheme, legal_registration_id, anonymised_at)
+    on core.document_legal_snapshot to cmd_retention;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- order_address_snapshot: anonymised_at (S), and the same overwrite by the retention role. The country stays for tax evidence.
+-- ---------------------------------------------------------------------------------------------------------
+alter table core.order_address_snapshot add column if not exists anonymised_at timestamptz;   -- S
+
+create or replace function core.guard_order_address_snapshot() returns trigger language plpgsql as $$
+declare personal text[] := array['name', 'address_line_1', 'address_line_2', 'postal_code', 'city', 'contact_reference', 'anonymised_at'];
+begin
+    if (to_jsonb(new) - 'retention_until' - personal) is distinct from (to_jsonb(old) - 'retention_until' - personal) then
+        raise exception 'order_address_snapshot: an address cannot change after placement' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - 'retention_until') is distinct from (to_jsonb(old) - 'retention_until') then
+        if not pg_has_role(current_user, 'cmd_retention', 'member') then
+            raise exception 'order_address_snapshot: an address cannot change after placement' using errcode = '23000';
+        end if;
+        if old.anonymised_at is not null or new.anonymised_at is null
+           or new.name is not null or new.address_line_1 is not null or new.address_line_2 is not null or new.postal_code is not null or new.city is not null or new.contact_reference is not null then
+            raise exception 'order_address_snapshot: an address is anonymised once, and the personal columns are cleared' using errcode = '23000';
+        end if;
+    end if;
+    return new;
+end $$;
+grant update (name, address_line_1, address_line_2, postal_code, city, contact_reference, anonymised_at) on core.order_address_snapshot to cmd_retention;
+
+insert into platform.schema_migration (version, description)
+values ('0072', 'anonymisation runs and the overwrite of the legal and address snapshots')
+on conflict (version) do nothing;
+
+-- ==================== 0073_partner_anonymisation.sql ====================
+-- 0073 partner anonymisation, target B of the run (12, 4.3 B; F-IMPL-132): the retention role overwrites the personal master data of a partner and sets it ANONYMISED, recomputes the
+-- partner maximum retention_until before it acts, writes the change log of the master data (action ANONYMISE, no values) and an audit event. The retention role gets what that needs and
+-- nothing more: it changes no other column of the partner, and the guards of 0017 already keep every other role away from an anonymised partner.
+
+grant select on core.journal_line_open_item, core.sales_order, core.sales_order_line, core.purchase_order, core.purchase_order_line, core.partner_company_relation to cmd_retention;
+grant insert on core.command_log, core.command_log_result to cmd_retention;
+grant insert on core.master_change_log to cmd_retention;
+
+grant update (retention_until, status, anonymised_at, tenant_credit_limit, tenant_credit_limit_currency, row_version, updated_at, updated_by) on core.business_partner to cmd_retention;
+grant update (legal_name, trade_name, address_line_1, address_line_2, postal_code, city, email, phone, contact_person, electronic_address, electronic_address_scheme, legal_registration_id,
+              row_version, updated_at, updated_by) on core.business_partner_pii to cmd_retention;
+grant update (credit_limit, credit_limit_currency, row_version, updated_at, updated_by) on core.partner_company_relation to cmd_retention;
+
+-- the retention role anonymises a partner and corrects its maximum, and it cannot reopen an anonymised partner
+create or replace function core.guard_business_partner() returns trigger language plpgsql as $$
+begin
+    if old.status = 'ANONYMISED' and not pg_has_role(current_user, 'cmd_retention', 'member') then
+        raise exception 'MASTER.PARTNER_ANONYMISED: an anonymised partner cannot change' using errcode = '23000';
+    end if;
+    if old.status = 'ANONYMISED' and new.status <> 'ANONYMISED' then
+        raise exception 'business_partner: an anonymised partner stays anonymised' using errcode = '23000';
+    end if;
+    if new.status = 'ANONYMISED' and old.status <> 'ANONYMISED' and not pg_has_role(current_user, 'cmd_retention', 'member') then
+        raise exception 'business_partner: only the retention job anonymises a partner' using errcode = '23000';
+    end if;
+    if new.partner_kind <> old.partner_kind and exists (
+        select 1 from core.journal_line_open_item o where o.tenant_id = old.tenant_id and o.partner_id = old.partner_id) then
+        raise exception 'CONFIG.IMMUTABLE_AFTER_POSTING: partner_kind of a partner that open items refer to cannot change' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0073', 'partner anonymisation by the retention role')
+on conflict (version) do nothing;
+
+-- ==================== 0074_data_subject_requests.sql ====================
+-- 0074 data subject requests (12, 5.1 to 5.3; F-IMPL-133): the request of a person to access, correct, erase, restrict, object to or take along their data, its decision, and the
+-- processing restriction of the partner that follows from it. Written by the configuration role under dsr.manage, like the holds: a command log row, the master change log, an outbox
+-- audit event. A closed request does not change. `restriction_status` of the partner is set by these commands only (a column grant, no other command writes it).
+
+alter table core.tenant_setting add column if not exists dsr_response_days int not null default 30 check (dsr_response_days >= 1);
+
+create table if not exists core.data_subject_request (
+    tenant_id      uuid not null references platform.tenant (tenant_id),
+    request_id     uuid not null default gen_random_uuid(),
+    partner_id     uuid not null,
+    request_type   core.code not null check (request_type in ('ACCESS', 'RECTIFICATION', 'ERASURE', 'RESTRICTION', 'OBJECTION', 'PORTABILITY')),
+    received_at    timestamptz not null,
+    due_date       date not null,
+    status         core.code not null default 'RECEIVED' check (status in ('RECEIVED', 'IN_PROGRESS', 'COMPLETED', 'REFUSED', 'PARTIALLY_COMPLETED', 'WITHDRAWN')),   -- S
+    decision_code  core.code check (decision_code in ('FULFILLED', 'REFUSED_RETENTION', 'REFUSED_HOLD', 'REFUSED_NOT_APPLICABLE', 'PARTIAL')),
+    blocking_until date,
+    decided_by     varchar(100),
+    decided_at     timestamptz,
+    outcome_ref    varchar(100),
+    notes          varchar(500),
+    row_version    bigint not null default 1,
+    created_at     timestamptz not null default now(),
+    created_by     varchar(100) not null,
+    updated_at     timestamptz not null default now(),
+    updated_by     varchar(100) not null,
+    primary key (tenant_id, request_id),
+    foreign key (tenant_id, partner_id) references core.business_partner (tenant_id, partner_id),
+    check ((decided_by is null) = (decided_at is null)),
+    check (status not in ('REFUSED', 'PARTIALLY_COMPLETED') or decision_code is not null)
+);
+create index if not exists data_subject_request_partner on core.data_subject_request (tenant_id, partner_id);
+create index if not exists data_subject_request_status on core.data_subject_request (tenant_id, status, due_date);
+
+-- a request is about a person, a closed request is final, nothing is deleted
+create or replace function core.guard_data_subject_request() returns trigger language plpgsql as $$
+declare k text;
+begin
+    if tg_op = 'INSERT' then
+        select partner_kind into k from core.business_partner where tenant_id = new.tenant_id and partner_id = new.partner_id;
+        if k is distinct from 'PERSON' then
+            raise exception 'DSR.NOT_A_PERSON: a data subject request is about a partner of kind PERSON' using errcode = '23000';
+        end if;
+        return new;
+    end if;
+    if tg_op = 'DELETE' then raise exception 'core.data_subject_request has no hard delete' using errcode = '23000'; end if;
+    if old.status in ('COMPLETED', 'REFUSED', 'PARTIALLY_COMPLETED', 'WITHDRAWN') then
+        raise exception 'data_subject_request: a closed request does not change' using errcode = '23000';
+    end if;
+    if (to_jsonb(new) - array['status', 'decision_code', 'blocking_until', 'decided_by', 'decided_at', 'outcome_ref', 'notes', 'due_date', 'row_version', 'updated_at', 'updated_by'])
+       is distinct from (to_jsonb(old) - array['status', 'decision_code', 'blocking_until', 'decided_by', 'decided_at', 'outcome_ref', 'notes', 'due_date', 'row_version', 'updated_at', 'updated_by']) then
+        raise exception 'data_subject_request: the partner, the type and the received time do not change' using errcode = '23000';
+    end if;
+    return new;
+end $$;
+drop trigger if exists data_subject_request_guard on core.data_subject_request;
+create trigger data_subject_request_guard before insert or update or delete on core.data_subject_request for each row execute function core.guard_data_subject_request();
+drop trigger if exists data_subject_request_no_truncate on core.data_subject_request;
+create trigger data_subject_request_no_truncate before truncate on core.data_subject_request for each statement execute function core.reject_delete();
+
+alter table core.data_subject_request enable row level security;
+alter table core.data_subject_request force row level security;
+do $$
+declare r text;
+begin
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = 'data_subject_request' and policyname = 'tenant_isolation') then
+        create policy tenant_isolation on core.data_subject_request using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id());
+    end if;
+    revoke all on core.data_subject_request from public;
+    foreach r in array array['cmd_read', 'cmd_config', 'cmd_period', 'cmd_post', 'cmd_clearing', 'cmd_retention', 'cmd_closing', 'cmd_stock', 'cmd_order', 'cmd_migration'] loop
+        if exists (select 1 from pg_roles where rolname = r) then execute format('grant select on core.data_subject_request to %I', r); end if;
+    end loop;
+end $$;
+grant insert on core.data_subject_request to cmd_config;
+grant update (status, decision_code, blocking_until, decided_by, decided_at, outcome_ref, notes, due_date, row_version, updated_at, updated_by) on core.data_subject_request to cmd_config;
+
+-- the processing restriction of a partner (12, 5.3) is written by these commands
+grant update (restriction_status) on core.business_partner to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0074', 'data subject requests and the processing restriction')
+on conflict (version) do nothing;
+
+-- ==================== 0075_invoice_layer_adjustment.sql ====================
+-- 0075 price differences of FIFO items on supplier invoices (11, 7.2; 10, 4.3, 6.6; F-IMPL-137): the posting and the clearing roles write the layer adjustment that a cost adjustment of a FIFO item
+-- creates in the same transaction as its COST_ADJUST movement, as the stock role already does for landed costs (0059). The movement itself needs no new grant: the insert of the movement is granted
+-- on the whole table, and the new columns of a movement of a lot or a cost warehouse are part of it.
+grant insert on core.stock_layer_adjustment to cmd_post, cmd_clearing;
+
+-- ==================== 0076_einvoice_rule_set.sql ====================
+-- 0076 the e-invoice rule set of a company (07, 5.5; 12, 10; ADR-221; F-IMPL-142): `company_setting_version.einvoice_rule_set`, null or a code of the closed list that the core release defines. The first value is
+-- EN16931_2017_A1. A new edition of the standard is a new code in the check below and a new version row of the company from the date it moves. Null: the data set reports completeness NOT_CHECKED.
+alter table core.company_setting_version add column if not exists einvoice_rule_set core.code;
+alter table core.company_setting_version drop constraint if exists company_setting_version_einvoice_rule_set_check;
+alter table core.company_setting_version add constraint company_setting_version_einvoice_rule_set_check check (einvoice_rule_set is null or einvoice_rule_set in ('EN16931_2017_A1'));
+
+insert into platform.schema_migration (version, description)
+values ('0076', 'einvoice_rule_set on company_setting_version')
+on conflict (version) do nothing;
+
+-- ==================== 0077_company_bank_account.sql ====================
+-- 0077 company bank accounts (07, 9.5, ADR-223; F-IMPL-142): the accounts of a company that its invoices show (BG-16 of the e-invoice data set) and that bank statement matching in apps uses. One row per IBAN, creditor
+-- number or giro account: `account_scheme` (default IBAN, other values come from the country packages and the core does not read the catalogue), `iban` (scheme IBAN only) or `account_identifier` (any other scheme).
+-- The required and forbidden rules are enforced by the command (CONFIG.BANK_ACCOUNT_IDENTIFIER_INVALID) and backed by the checks below. Master data, never deleted, changed by the configuration role.
+
+create table if not exists core.company_bank_account (
+    tenant_id          uuid not null references platform.tenant (tenant_id),
+    company_id         uuid not null,
+    bank_account_id    uuid not null default gen_random_uuid(),
+    account_scheme     core.code not null default 'IBAN',
+    iban               varchar(34),
+    account_identifier varchar(50),
+    bic                varchar(11),
+    currency_code      char(3) references platform.ref_currency (currency_code),
+    gl_account_id      uuid,
+    payment_means_code varchar(10),
+    use_on_invoices    boolean not null default false,
+    active             boolean not null default true,
+    row_version        bigint not null default 1,
+    created_at         timestamptz not null default now(),
+    created_by         varchar(100) not null,
+    updated_at         timestamptz not null default now(),
+    updated_by         varchar(100) not null,
+    primary key (tenant_id, company_id, bank_account_id),
+    unique (tenant_id, bank_account_id),
+    foreign key (tenant_id, company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, company_id, gl_account_id) references core.gl_account (tenant_id, company_id, account_id),
+    check ((account_scheme = 'IBAN') = (iban is not null)),
+    check ((account_scheme = 'IBAN') = (account_identifier is null))
+);
+create unique index if not exists company_bank_account_identity on core.company_bank_account (tenant_id, company_id, account_scheme, coalesce(iban, account_identifier));
+
+alter table core.company_bank_account enable row level security;
+alter table core.company_bank_account force row level security;
+do $$ begin
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = 'company_bank_account' and policyname = 'tenant_isolation') then
+        create policy tenant_isolation on core.company_bank_account using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id());
+    end if;
+end $$;
+revoke all on core.company_bank_account from public;
+grant select on core.company_bank_account to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention;
+do $$ begin
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then grant select on core.company_bank_account to cmd_closing; end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then grant select on core.company_bank_account to cmd_migration; end if;
+end $$;
+grant insert on core.company_bank_account to cmd_config;
+grant update (account_scheme, iban, account_identifier, bic, currency_code, gl_account_id, payment_means_code, use_on_invoices, active, row_version, updated_at, updated_by) on core.company_bank_account to cmd_config;
+drop trigger if exists company_bank_account_no_delete on core.company_bank_account;
+create trigger company_bank_account_no_delete before delete on core.company_bank_account for each row execute function core.reject_delete();
+drop trigger if exists company_bank_account_no_truncate on core.company_bank_account;
+create trigger company_bank_account_no_truncate before truncate on core.company_bank_account for each statement execute function core.reject_delete();
+
+insert into platform.schema_migration (version, description)
+values ('0077', 'company bank accounts (ADR-223)')
+on conflict (version) do nothing;
+
+-- ==================== 0078_register_0075.sql ====================
+-- 0078 registers 0075 (F-IMPL-143): 0075 did not record its own row in platform.schema_migration, as every migration does. Where the runner applied it the row exists and this is a no-op; where the files were
+-- applied directly (the PGlite bootstrap) the row is missing and the runner would report 0075 as pending below 0077. 0075 itself stays as it was applied (a changed applied migration is refused).
+insert into platform.schema_migration (version, description)
+values ('0075', 'invoice price differences: layer adjustment grants')
+on conflict (version) do nothing;
+
+insert into platform.schema_migration (version, description)
+values ('0078', 'register 0075')
+on conflict (version) do nothing;
+
+-- ==================== 0079_ic_delivery_link.sql ====================
+-- 0079 ic_delivery_link (11, 6.7, ADR-016; F-IMPL-144): one row per intercompany delivery, the sales delivery of the seller and the purchase receipt of the buyer that `ic-deliveries:post` posted in one
+-- transaction, and for a reversal the pair of reversal documents. The pair of orders is `ic_order_link`; an order pair has any number of deliveries. Insert-only, written by the stock role.
+
+create table if not exists core.ic_delivery_link (
+    tenant_id                 uuid not null references platform.tenant (tenant_id),
+    ic_delivery_id            uuid not null default gen_random_uuid(),
+    ic_transaction_id         uuid not null,
+    sales_company_id          uuid not null,
+    delivery_id               uuid not null,
+    purchase_company_id       uuid not null,
+    receipt_id                uuid not null,
+    reversal_of_ic_delivery_id uuid,
+    created_at                timestamptz not null default now(),
+    created_by                varchar(100) not null,
+    correlation_id            varchar(100) not null,
+    idempotency_key           varchar(100) not null,
+    primary key (tenant_id, ic_delivery_id),
+    unique (tenant_id, idempotency_key),
+    unique (tenant_id, sales_company_id, delivery_id),
+    unique (tenant_id, purchase_company_id, receipt_id),
+    unique (tenant_id, reversal_of_ic_delivery_id),
+    foreign key (tenant_id, ic_transaction_id) references core.ic_order_link (tenant_id, ic_transaction_id),
+    foreign key (tenant_id, sales_company_id, delivery_id) references core.sales_delivery (tenant_id, company_id, delivery_id),
+    foreign key (tenant_id, purchase_company_id, receipt_id) references core.purchase_receipt (tenant_id, company_id, receipt_id),
+    foreign key (tenant_id, reversal_of_ic_delivery_id) references core.ic_delivery_link (tenant_id, ic_delivery_id)
+);
+
+do $$
+declare t text := 'ic_delivery_link';
+begin
+    execute format('alter table core.%I enable row level security', t);
+    execute format('alter table core.%I force row level security', t);
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+        execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+    end if;
+    execute format('revoke all on core.%I from public', t);
+    execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_retention, cmd_stock, cmd_order', t);
+    if exists (select 1 from pg_roles where rolname = 'cmd_closing') then execute format('grant select on core.%I to cmd_closing', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'cmd_migration') then execute format('grant select on core.%I to cmd_migration', t); end if;
+    execute format('grant insert on core.%I to cmd_stock', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_append_only', t);
+    execute format('create trigger %I before update on core.%I for each row execute function core.reject_change()', t || '_append_only', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_delete', t);
+    execute format('create trigger %I before delete on core.%I for each row execute function core.reject_delete()', t || '_no_delete', t);
+    execute format('drop trigger if exists %I on core.%I', t || '_no_truncate', t);
+    execute format('create trigger %I before truncate on core.%I for each statement execute function core.reject_delete()', t || '_no_truncate', t);
+end $$;
+
+insert into platform.schema_migration (version, description)
+values ('0079', 'ic_delivery_link: the link of an intercompany delivery')
+on conflict (version) do nothing;
+
+-- ==================== 0080_company_address_bank_holder.sql ====================
+-- 0080 the address of a company and the account holder of a company bank account (12, 10; F-IMPL-159): the seller address of the e-invoice data set (BG-5: BT-35, BT-36, BT-37, BT-38, BT-40)
+-- and the payment account name (BT-85). All columns are optional; the completeness check of the rule set reports what is missing.
+alter table core.company add column if not exists address_line_1 varchar(200);
+alter table core.company add column if not exists address_line_2 varchar(200);
+alter table core.company add column if not exists postal_code varchar(20);
+alter table core.company add column if not exists city varchar(100);
+alter table core.company_bank_account add column if not exists account_holder varchar(200);
+
+insert into platform.schema_migration (version, description)
+values ('0080', 'company address and the account holder of a company bank account')
+on conflict (version) do nothing;
+
+-- ==================== 0081_stock_opening.sql ====================
+-- 0081 stock opening in the migration batch (13, 6.4, 3.5): the record type STOCK_OPENING_LINE becomes a STOCK_OPENING stock document in the STOCK chunk of the commit.
+-- A stock document and its derived journal are chain nodes whose hash does not cover a batch, so the link from a batch to the stock documents that it posted is its own table
+-- (migration_stock_document), outside both chains. The rollback finds the documents of the batch through it. legacy_id_map (13, 3.5) maps a legacy id to a core id; the migration
+-- writes one row per stock opening line and the rollback removes the rows of its batch. receipt_legacy_ref and layer_date already exist on stock_cost_layer (0059).
+-- The STOCK chunk runs as the stock role (the migration role may not move the STOCK head): the stock role gets the batch tables it reads and the chunk row it marks.
+
+create table if not exists core.migration_stock_document (
+    tenant_id          uuid not null,
+    batch_id           uuid not null,
+    company_id         uuid not null,
+    stock_document_id  uuid not null,
+    journal_document_id uuid,
+    chunk_no           int not null check (chunk_no >= 1),
+    linked_at          timestamptz not null default now(),
+    primary key (tenant_id, batch_id, stock_document_id),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id),
+    foreign key (tenant_id, company_id, stock_document_id) references core.stock_document (tenant_id, company_id, stock_document_id),
+    foreign key (tenant_id, company_id, journal_document_id) references core.journal_document (tenant_id, company_id, document_id)
+);
+create index if not exists migration_stock_document_doc on core.migration_stock_document (tenant_id, company_id, stock_document_id);
+
+create table if not exists core.legacy_id_map (
+    tenant_id     uuid not null references platform.tenant (tenant_id),
+    source_system core.code not null,
+    entity_type   core.code not null,
+    legacy_id     varchar(100) not null,
+    core_id       varchar(100) not null,
+    batch_id      uuid,
+    mapped_at     timestamptz not null default now(),
+    mapped_by     varchar(100) not null,
+    row_version   int not null default 1,
+    primary key (tenant_id, source_system, entity_type, legacy_id),
+    unique (tenant_id, entity_type, core_id, source_system),
+    foreign key (tenant_id, batch_id) references core.migration_batch (tenant_id, batch_id)
+);
+
+do $$
+declare t text;
+begin
+    foreach t in array array['migration_stock_document', 'legacy_id_map'] loop
+        execute format('alter table core.%I enable row level security', t);
+        execute format('alter table core.%I force row level security', t);
+        if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = t and policyname = 'tenant_isolation') then
+            execute format('create policy tenant_isolation on core.%I using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id())', t);
+        end if;
+        execute format('revoke all on core.%I from public', t);
+        execute format('grant select on core.%I to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing, cmd_closing, cmd_retention, cmd_migration, cmd_stock', t);
+    end loop;
+    -- the link is append-only; legacy_id_map is a mutable table (M) whose rows of a batch the rollback removes
+    drop trigger if exists migration_stock_document_no_delete on core.migration_stock_document;
+    create trigger migration_stock_document_no_delete before delete on core.migration_stock_document for each row execute function core.reject_delete();
+    drop trigger if exists migration_stock_document_append_only on core.migration_stock_document;
+    create trigger migration_stock_document_append_only before update on core.migration_stock_document for each row execute function core.reject_change();
+    drop trigger if exists migration_stock_document_no_truncate on core.migration_stock_document;
+    create trigger migration_stock_document_no_truncate before truncate on core.migration_stock_document for each statement execute function core.reject_delete();
+end $$;
+
+-- the stock role posts the STOCK chunk: it reads the batch, its records and its chunk, links the documents and the legacy ids, and marks the chunk
+grant select on core.migration_batch, core.migration_record, core.migration_commit_chunk, core.migration_control_total to cmd_stock;
+grant insert on core.migration_stock_document, core.legacy_id_map to cmd_stock;
+grant update (status, failure_codes, document_count, started_at, completed_at) on core.migration_commit_chunk to cmd_stock;
+grant delete, insert on core.legacy_id_map to cmd_migration;
+
+insert into platform.schema_migration (version, description)
+values ('0081', 'stock opening in the migration batch: migration_stock_document, legacy_id_map, the stock role for the STOCK chunk')
+on conflict (version) do nothing;
+
+-- ==================== 0082_applied_package_core_scope.sql ====================
+-- 0082 The record of an apply names which content was applied (18, 7.1): the VAT content (apply-vat) or the other core content of the package, the
+-- chart of accounts, payment terms, retention rules, account roles and determination, number series and their assignments (apply-core, F-IMPL-39).
+alter table core.applied_config_package drop constraint if exists applied_config_package_scope_check;
+alter table core.applied_config_package add constraint applied_config_package_scope_check check (scope in ('VAT', 'CORE'));
+
+insert into platform.schema_migration (version, description)
+values ('0082', 'applied_config_package: scope CORE for the apply of the chart and the other core content of a package')
 on conflict (version) do nothing;

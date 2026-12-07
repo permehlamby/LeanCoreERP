@@ -25,6 +25,11 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<MasterStatusRequest, MasterResult>("business-partners:deactivate", MasterRules.PartnerPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PartnerCommands>().DeactivateAsync(t, c, r, ct));
         catalog.Add<MasterStatusRequest, MasterResult>("business-partners:reactivate", MasterRules.PartnerPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PartnerCommands>().ReactivateAsync(t, c, r, ct));
 
+        catalog.Add<CreateGlAccountRequest, MasterResult>("gl-accounts:create", GlAccountCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<GlAccountCommands>().CreateAsync(t, c, r, ct));
+        catalog.Add<UpdateGlAccountRequest, MasterResult>("gl-accounts:update", GlAccountCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<GlAccountCommands>().UpdateAsync(t, c, r, ct));
+        catalog.Add<MasterStatusRequest, MasterResult>("gl-accounts:deactivate", GlAccountCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<GlAccountCommands>().DeactivateAsync(t, c, r, ct));
+        catalog.Add<MasterStatusRequest, MasterResult>("gl-accounts:reactivate", GlAccountCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<GlAccountCommands>().ReactivateAsync(t, c, r, ct));
+
         catalog.Add<CreatePaymentTermsRequest, MasterResult>("payment-terms:create", MasterRules.ConfigPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PaymentTermsCommands>().CreateAsync(t, c, r, ct));
         catalog.Add<UpdatePaymentTermsRequest, MasterResult>("payment-terms:update", MasterRules.ConfigPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PaymentTermsCommands>().UpdateAsync(t, c, r, ct));
         catalog.Add<MasterStatusRequest, MasterResult>("payment-terms:deactivate", MasterRules.ConfigPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PaymentTermsCommands>().DeactivateAsync(t, c, r, ct));

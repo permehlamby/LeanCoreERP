@@ -125,6 +125,23 @@ public static class MasterFields
     ];
 }
 
+/// <summary>The fields of the gl-accounts commands (07, 6.1). tax_account is set by the system and never by a command; the company is the create request's.</summary>
+public static class GlAccountFields
+{
+    public static readonly string[] AccountTypes = ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"];
+    public static readonly IReadOnlyList<MasterField> Fields =
+    [
+        new("account_no", MasterKind.Code, 50, false), new("name", MasterKind.Text, 100, false),
+        new("account_type", MasterKind.Code, 50, false, AccountTypes),
+        new("account_group", MasterKind.Code, 50), new("standard_account_code", MasterKind.Code, 50),
+        new("open_item_mode", MasterKind.Code, 50, false, ["NONE", "CONTROL", "GL_OPEN_ITEM"]),
+        new("currency_code", MasterKind.Currency), new("revalue_flag", MasterKind.Bool, 0, false),
+        new("tax_code_rule", MasterKind.Code, 50, false, ["MANDATORY", "OPTIONAL", "FORBIDDEN"]),
+        new("default_tax_class_id", MasterKind.Id), new("posting_blocked", MasterKind.Bool, 0, false),
+        new("valid_from", MasterKind.Date, 0, false), new("valid_to", MasterKind.Date)
+    ];
+}
+
 /// <summary>The fields of the dimension commands (07, 6.5). The kind of a type is FREE for every type a command creates: the four standard types exist in every tenant.</summary>
 public static class DimensionFields
 {
@@ -294,6 +311,9 @@ public sealed record UpdatePartnerRequest(
 /// <summary>Payload of business-partners:deactivate and :reactivate, and of payment-terms:deactivate and :reactivate.</summary>
 public sealed record MasterStatusRequest(Guid Id, long ExpectedVersion, string ReasonCode);
 
+public sealed record CreateGlAccountRequest(Guid CompanyId, IReadOnlyDictionary<string, object?> Fields);
+public sealed record UpdateGlAccountRequest(Guid AccountId, long ExpectedVersion, IReadOnlyDictionary<string, object?> Fields);
+
 public sealed record CreatePaymentTermsRequest(IReadOnlyDictionary<string, object?> Fields);
 public sealed record UpdatePaymentTermsRequest(Guid PaymentTermsId, long ExpectedVersion, IReadOnlyDictionary<string, object?> Fields);
 
@@ -383,6 +403,11 @@ public static class MasterRules
         Fingerprint("tax-determination-rules:create", r.CompanyId.ToString("D") + "|" + Text(r.Fields) + "|" + Alternatives(r.Alternatives));
     public static byte[] Fingerprint(CreateTaxRuleVersionRequest r) =>
         Fingerprint("tax-determination-rules:create-version", r.RuleId.ToString("D") + "|" + Text(r.Fields) + "|" + Alternatives(r.Alternatives));
+
+    public static byte[] Fingerprint(CreateGlAccountRequest r) => Fingerprint("gl-accounts:create", r.CompanyId.ToString("D") + "|" + Text(r.Fields));
+
+    public static byte[] Fingerprint(UpdateGlAccountRequest r) =>
+        Fingerprint("gl-accounts:update", r.AccountId.ToString("D") + "|" + r.ExpectedVersion + "|" + Text(r.Fields));
 
     public static byte[] Fingerprint(CreatePaymentTermsRequest r) => Fingerprint("payment-terms:create", Text(r.Fields));
 
