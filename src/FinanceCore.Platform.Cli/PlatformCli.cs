@@ -192,7 +192,7 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
         foreach (var group in result.Items.GroupBy(i => i.EntityType))
             output.WriteLine($"{group.Key,-24} " + string.Join(", ", group.GroupBy(i => i.Action).Select(a => $"{a.Count()} {a.Key}")));
         output.WriteLine($"package {result.PackageCode} {result.Version} ({result.State}) core content applied to {company.Code}: {result.Items.Count(i => i.Action == "CREATED")} created, {result.Items.Count(i => i.Action != "CREATED")} not changed");
-        output.WriteLine("NOT_BUILT: company settings of the package and the external code mappings (SAF-T) have no command yet");
+        output.WriteLine("NOT_BUILT: the external code mappings (SAF-T) have no command yet, and of the company setting only the e-invoice rule set is applied");
         if (result.State != "RELEASED") output.WriteLine("the package is not RELEASED: no PRODUCTION tenant accepts it (18, 6)");
         return 0;
     }
