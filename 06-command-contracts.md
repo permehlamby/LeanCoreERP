@@ -465,6 +465,7 @@ The core checks that the named permission is present in `context.permissions` (P
 | Master data | `write.master` | Create, update, deactivate of master data resources (07, 11.1 map), including `item_partner` (16, 8) |
 | Configuration | `config.apply` | `config-packages:apply` |
 | Configuration | `company.activate` | `companies:activate` |
+| Configuration | `company.copy_setup` | `companies:copy-setup` |
 | Migration | `history.open` | `fiscal-years:open-history` |
 | Migration | `migration.manage`, `migration.stage`, `migration.commit` | Migration commands (13, section 7) |
 | VAT | `vat.prepare`, `vat.file`, `vat.settle` | VAT commands (08, section 7) |
@@ -500,6 +501,7 @@ Platform-level operations (`tenant-deletions:execute`, `tenants:suspend`, `tenan
 | `config-packages:apply` | `config.apply` |
 | `config-packages:diff` (read-only), `config-packages:list-applied` and `:get` (the generic reads of 09, 3) | `read.config` |
 | `companies:activate` | `company.activate` |
+| `companies:copy-setup` | `company.copy_setup` |
 | `companies:check-readiness` | `read.config` |
 | `vat-returns:prepare` (and preview) / `:record-filing` / `:settle`, `vat-returns:reverse-settlement`, `vat-returns:get` | `vat.prepare` / `vat.file` / `vat.settle`, `vat.settle`, `vat.read` |
 | `migration-batches:open`, `:declare-totals`, `:validate`, `:reconcile`, `:abort` | `migration.manage` |

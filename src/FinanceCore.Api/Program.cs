@@ -87,6 +87,7 @@ builder.Services.AddSingleton(sp => new PartnerReads(sp.GetRequiredService<Npgsq
 builder.Services.AddSingleton(sp => new MigrationReads(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new MigrationCommands(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new CompanyActivator(sp.GetRequiredService<NpgsqlDataSource>()));
+builder.Services.AddSingleton(sp => new CompanySetupCopier(sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp => new ChainVerification(sp.GetRequiredService<NpgsqlDataSource>()));
 // the modules come from one list, which the contract tests also use for api/openapi.json (CommandModules)
 foreach (ICommandModule module in CommandModules.CreateAll()) builder.Services.AddSingleton(module);

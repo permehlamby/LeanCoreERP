@@ -34,6 +34,7 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<UpdateCompanyGroupRequest, MasterResult>("company-groups:update", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().UpdateGroupAsync(t, c, r, ct));
         catalog.Add<MasterStatusRequest, MasterResult>("company-groups:deactivate", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().DeactivateGroupAsync(t, c, r, ct));
         catalog.Add<MasterStatusRequest, MasterResult>("company-groups:reactivate", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().ReactivateGroupAsync(t, c, r, ct));
+        catalog.Add<CopyCompanySetupRequest, CopySetupResult>(CompanySetupCopier.CommandName, CompanySetupCopier.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<CompanySetupCopier>().CopyAsync(t, c, r, ct));
         catalog.Add<CreateCompanyRequest, MasterResult>("companies:create", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().CreateCompanyAsync(t, c, r, ct));
         catalog.Add<AssignCompanyGroupRequest, MasterResult>("group-memberships:assign", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().AssignGroupAsync(t, c, r, ct));
         catalog.Add<UpdateCompanyRequest, MasterResult>("companies:update", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().UpdateCompanyAsync(t, c, r, ct));

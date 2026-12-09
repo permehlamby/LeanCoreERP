@@ -1,4 +1,4 @@
--- Finance core schema, generated from db/migrations (0001_foundation.sql, 0002_platform_reference.sql, 0003_organisation.sql, 0004_calendar_and_numbers.sql, 0005_ledger.sql, 0006_security_and_integrity.sql, 0007_posting_period_lock.sql, 0008_migration_role_membership.sql, 0009_config_outbox_head.sql, 0010_document_lookup.sql, 0011_account_roles.sql, 0012_change_logs.sql, 0013_l2_guard.sql, 0014_open_items.sql, 0015_clearing.sql, 0016_open_item_status.sql, 0017_business_partner.sql, 0018_open_item_partner.sql, 0019_retention_rule.sql, 0020_document_legal_snapshot.sql, 0021_posting_reads_partner.sql, 0022_dimensions.sql, 0023_vat_configuration.sql, 0024_vat_determination_and_tax_lines.sql, 0025_vat_deduction_keys.sql, 0026_vat_returns_and_settlement.sql, 0027_tax_evidence.sql, 0028_applied_config_package.sql, 0029_closing.sql, 0030_event_feed.sql, 0031_signed_package_record.sql, 0032_migration_batches.sql, 0033_read_access_log.sql, 0034_migration_four_eyes.sql, 0035_inventory_master.sql, 0036_account_determination.sql, 0037_orders.sql, 0038_stock_ledger.sql, 0039_fulfilment.sql, 0040_stock_reversal.sql, 0041_returns.sql, 0042_sales_invoices.sql, 0043_sales_invoice_reversal.sql, 0044_clearing_tax_rows.sql, 0045_sales_credit_notes.sql, 0046_purchase_invoices.sql, 0047_purchase_invoice_cost_adjustment.sql, 0048_purchase_invoice_reversal.sql, 0049_invoice_issue_record.sql, 0050_consolidation_settings.sql, 0051_purchase_invoice_coverage.sql, 0052_group_chart.sql, 0053_account_group_mapping.sql, 0054_ic_order_link.sql, 0055_legacy_tax_summary.sql, 0056_search.sql, 0057_read_log_jobs.sql, 0058_extensions.sql, 0059_tracking_and_layers.sql, 0060_reservations_and_landed_costs.sql, 0061_receipt_supplier.sql, 0062_credit_note_invoice_per_line.sql, 0063_dropship_confirmation.sql, 0064_fulfilment_progress_views.sql, 0065_order_address_snapshot.sql, 0066_order_reservations.sql, 0067_purchase_invoice_dropship_link.sql, 0068_dropship_returns.sql, 0069_dropship_return_pair.sql, 0070_anchor_job.sql, 0071_legal_holds.sql, 0072_anonymisation_run.sql, 0073_partner_anonymisation.sql, 0074_data_subject_requests.sql, 0075_invoice_layer_adjustment.sql, 0076_einvoice_rule_set.sql, 0077_company_bank_account.sql, 0078_register_0075.sql, 0079_ic_delivery_link.sql, 0080_company_address_bank_holder.sql, 0081_stock_opening.sql, 0082_applied_package_core_scope.sql, 0083_company_group_row_version.sql, 0084_gl_account_name_200.sql).
+-- Finance core schema, generated from db/migrations (0001_foundation.sql, 0002_platform_reference.sql, 0003_organisation.sql, 0004_calendar_and_numbers.sql, 0005_ledger.sql, 0006_security_and_integrity.sql, 0007_posting_period_lock.sql, 0008_migration_role_membership.sql, 0009_config_outbox_head.sql, 0010_document_lookup.sql, 0011_account_roles.sql, 0012_change_logs.sql, 0013_l2_guard.sql, 0014_open_items.sql, 0015_clearing.sql, 0016_open_item_status.sql, 0017_business_partner.sql, 0018_open_item_partner.sql, 0019_retention_rule.sql, 0020_document_legal_snapshot.sql, 0021_posting_reads_partner.sql, 0022_dimensions.sql, 0023_vat_configuration.sql, 0024_vat_determination_and_tax_lines.sql, 0025_vat_deduction_keys.sql, 0026_vat_returns_and_settlement.sql, 0027_tax_evidence.sql, 0028_applied_config_package.sql, 0029_closing.sql, 0030_event_feed.sql, 0031_signed_package_record.sql, 0032_migration_batches.sql, 0033_read_access_log.sql, 0034_migration_four_eyes.sql, 0035_inventory_master.sql, 0036_account_determination.sql, 0037_orders.sql, 0038_stock_ledger.sql, 0039_fulfilment.sql, 0040_stock_reversal.sql, 0041_returns.sql, 0042_sales_invoices.sql, 0043_sales_invoice_reversal.sql, 0044_clearing_tax_rows.sql, 0045_sales_credit_notes.sql, 0046_purchase_invoices.sql, 0047_purchase_invoice_cost_adjustment.sql, 0048_purchase_invoice_reversal.sql, 0049_invoice_issue_record.sql, 0050_consolidation_settings.sql, 0051_purchase_invoice_coverage.sql, 0052_group_chart.sql, 0053_account_group_mapping.sql, 0054_ic_order_link.sql, 0055_legacy_tax_summary.sql, 0056_search.sql, 0057_read_log_jobs.sql, 0058_extensions.sql, 0059_tracking_and_layers.sql, 0060_reservations_and_landed_costs.sql, 0061_receipt_supplier.sql, 0062_credit_note_invoice_per_line.sql, 0063_dropship_confirmation.sql, 0064_fulfilment_progress_views.sql, 0065_order_address_snapshot.sql, 0066_order_reservations.sql, 0067_purchase_invoice_dropship_link.sql, 0068_dropship_returns.sql, 0069_dropship_return_pair.sql, 0070_anchor_job.sql, 0071_legal_holds.sql, 0072_anonymisation_run.sql, 0073_partner_anonymisation.sql, 0074_data_subject_requests.sql, 0075_invoice_layer_adjustment.sql, 0076_einvoice_rule_set.sql, 0077_company_bank_account.sql, 0078_register_0075.sql, 0079_ic_delivery_link.sql, 0080_company_address_bank_holder.sql, 0081_stock_opening.sql, 0082_applied_package_core_scope.sql, 0083_company_group_row_version.sql, 0084_gl_account_name_200.sql, 0085_company_setup_copy.sql).
 -- Do not edit: change the numbered files and run db/tools/build-all.mjs.
 -- For an EMPTY database only. An existing database is brought up to date with financecore-platform db migrate (F-IMPL-32).
 
@@ -8184,4 +8184,54 @@ alter table core.gl_account alter column name type varchar(200);
 
 insert into platform.schema_migration (version, description)
 values ('0084', 'gl_account.name widened to 200 characters')
+on conflict (version) do nothing;
+
+-- ==================== 0085_company_setup_copy.sql ====================
+-- 0085 Copy of the basic set-up from one company to another (companies:copy-setup, F-IMPL-163).
+-- core.company_setup_copy is the record of a copy: which company the set-up came from, which company got it, what was created and what was skipped.
+-- Insert-only like core.applied_config_package. Written by cmd_config, read by every command role.
+-- cmd_config also gets the right to change the five settings of a company_setting_version row: the copy sets them on the DRAFT company's current row
+-- (a company in DRAFT has no postings, so no document was ever posted under the row that it replaces), the same rule that the country package apply follows.
+
+create table if not exists core.company_setup_copy (
+    tenant_id          uuid not null,
+    copy_id            uuid not null default gen_random_uuid(),
+    source_company_id  uuid not null,
+    target_company_id  uuid not null,
+    idempotency_key    varchar(100) not null,
+    first_fiscal_year_start date not null,
+    item_count         int not null check (item_count >= 0),
+    created_count      int not null check (created_count >= 0),
+    copied_at          timestamptz not null default now(),
+    copied_by          varchar(100) not null,
+    primary key (tenant_id, copy_id),
+    unique (tenant_id, idempotency_key),
+    foreign key (tenant_id, source_company_id) references core.company (tenant_id, company_id),
+    foreign key (tenant_id, target_company_id) references core.company (tenant_id, company_id)
+);
+create index if not exists company_setup_copy_target on core.company_setup_copy (tenant_id, target_company_id, copied_at);
+
+alter table core.company_setup_copy enable row level security;
+alter table core.company_setup_copy force row level security;
+do $$
+begin
+    if not exists (select 1 from pg_policies where schemaname = 'core' and tablename = 'company_setup_copy' and policyname = 'tenant_isolation') then
+        create policy tenant_isolation on core.company_setup_copy using (tenant_id = core.current_tenant_id()) with check (tenant_id = core.current_tenant_id());
+    end if;
+end $$;
+revoke all on core.company_setup_copy from public;
+grant select on core.company_setup_copy to cmd_read, cmd_config, cmd_period, cmd_post, cmd_clearing;
+grant insert on core.company_setup_copy to cmd_config;
+drop trigger if exists company_setup_copy_append_only on core.company_setup_copy;
+create trigger company_setup_copy_append_only before update or delete on core.company_setup_copy for each row execute function core.reject_change();
+drop trigger if exists company_setup_copy_no_truncate on core.company_setup_copy;
+create trigger company_setup_copy_no_truncate before truncate on core.company_setup_copy for each statement execute function core.reject_change();
+
+grant update (tax_rounding_mode, tax_amount_tolerance, rate_override_tolerance_pct, soft_close_requires_reason, einvoice_rule_set)
+    on core.company_setting_version to cmd_config;
+grant select on core.retention_rule, core.account_determination, core.company_order_setting_version, core.number_series_assignment,
+    core.tax_code_version_box, core.tax_determination_alternative, core.vat_deduction_key to cmd_config;
+
+insert into platform.schema_migration (version, description)
+values ('0085', 'company_setup_copy and the right to set the settings of a DRAFT company')
 on conflict (version) do nothing;
