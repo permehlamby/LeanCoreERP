@@ -525,7 +525,7 @@ public sealed partial class LedgerReads(NpgsqlDataSource source)
         await using (var cmd = tx.Command(
             "select * from (select l.document_id, d.document_number, d.document_type, d.chain_seq, l.line_no, l.posting_date, l.line_type, l.line_text, l.amount_tc, d.transaction_currency, " +
             "l.amount_lc, l.amount_gc, coalesce(l.amount_rc, 0), " +
-            "sum(l.amount_lc) over w, sum(l.amount_gc) over w, sum(coalesce(l.amount_rc, 0)) over w " + rangeWhere +
+            "sum(l.amount_lc) over w, sum(l.amount_gc) over w, sum(coalesce(l.amount_rc, 0)) over w, l.tax_code_id, l.cost_center_id, l.profit_center_id " + rangeWhere +
             " window w as (order by l.posting_date, d.chain_seq, l.line_no)) s order by posting_date, chain_seq, line_no offset @o limit @n"))
         {
             Bind(cmd);
@@ -535,7 +535,8 @@ public sealed partial class LedgerReads(NpgsqlDataSource source)
             {
                 var run = Amt(r, 13, hasRc);
                 lines.Add(new AccountLedgerLine(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetInt32(4), r.GetFieldValue<DateOnly>(5), r.GetString(6),
-                    r.IsDBNull(7) ? null : r.GetString(7), r.GetDecimal(8), r.GetString(9).Trim(), Amt(r, 10, hasRc), Add(opening, run)));
+                    r.IsDBNull(7) ? null : r.GetString(7), r.GetDecimal(8), r.GetString(9).Trim(), Amt(r, 10, hasRc), Add(opening, run),
+                    r.IsDBNull(16) ? null : r.GetGuid(16), r.IsDBNull(17) ? null : r.GetGuid(17), r.IsDBNull(18) ? null : r.GetGuid(18)));
             }
         }
         string? next = null;

@@ -219,7 +219,7 @@ Lines of one account with a running balance (the general ledger as a report).
 | filter | Opt | Dimensions, `partner_id`, `document_type`, `line_type` |
 | page | Opt | |
 
-Order: `posting_date`, document `chain_seq`, `line_no`. Response: an `opening_balance` row (four currencies, by the AUTO rule), then lines with the document reference, text, dimensions, the amounts, and a running balance per currency, then a `closing_balance` row. Running balances carry across pages through the cursor.
+Order: `posting_date`, document `chain_seq`, `line_no`. Response: an `opening_balance` row (four currencies, by the AUTO rule), then lines with the document reference, text, dimensions (`cost_center_id`, `profit_center_id`), the `tax_code_id` of the line, the amounts, and a running balance per currency, then a `closing_balance` row. Running balances carry across pages through the cursor.
 
 ### 4.4 `open-items:query`
 

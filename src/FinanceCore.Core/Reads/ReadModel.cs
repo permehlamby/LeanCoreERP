@@ -139,7 +139,7 @@ public sealed record AccountLedgerRequest(
 
 public sealed record AccountLedgerLine(
     Guid DocumentId, string DocumentNumber, string DocumentType, long ChainSeq, int LineNo, DateOnly PostingDate, string LineType, string? LineText,
-    decimal AmountTc, string CurrencyTc, Amounts Amounts, Amounts RunningBalance);
+    decimal AmountTc, string CurrencyTc, Amounts Amounts, Amounts RunningBalance, Guid? TaxCodeId = null, Guid? CostCenterId = null, Guid? ProfitCenterId = null);
 
 public sealed record AccountLedgerResult(
     Guid AccountId, string AccountNo, CurrencyCodes Currencies, Amounts OpeningBalance, IReadOnlyList<AccountLedgerLine> Lines, Amounts ClosingBalance, ReadPage Page, ReadSnapshot Snapshot);
