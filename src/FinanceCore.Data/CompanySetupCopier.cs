@@ -186,7 +186,7 @@ public sealed class CompanySetupCopier(NpgsqlDataSource source)
             string cls = S(r, "record_class")!, country = S(r, "country_code")!;
             await Step("RETENTION_RULE", cls + " " + country, tgtRetention.Contains(cls + "|" + country),
                 () => retention.CreateVersionAsync(tenantId, Sub("ret", cls + country),
-                    new CreateRetentionRuleVersionRequest(T0, cls, country, (int)r["retention_years"]!, S(r, "start_event")!, S(r, "legal_basis"), null), ct));
+                    new CreateRetentionRuleVersionRequest(T0, cls, country, Convert.ToInt32(r["retention_years"], CultureInfo.InvariantCulture), S(r, "start_event")!, S(r, "legal_basis"), null), ct));
         }
 
         // ---- order settings: the current version, when the target has none
