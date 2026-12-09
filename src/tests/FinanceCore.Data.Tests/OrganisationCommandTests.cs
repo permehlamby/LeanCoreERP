@@ -96,4 +96,48 @@ public class OrganisationCommandTests
         var country = await cmds.UpdateCompanyAsync(t.TenantId, Config(t, "c2"), new(t.CompanyId, version + 1, D(("country_code", "SE"))));
         Assert.Contains("SCHEMA.UNKNOWN_FIELD", Codes(country));
     }
+
+    [Fact]
+    public async Task CompaniesCreateMakesADraftCompanyWithLedgerCalendarMembershipAndSetting()
+    {
+        var t = await TestTenant.CreateAsync();
+        var group = await CreateGroup(t, "g1", "CRT");
+        var cmds = new OrganisationCommands(t.App);
+        var made = await cmds.CreateCompanyAsync(t.TenantId, Config(t, "c1"),
+            new(D(("company_code", "NEW1"), ("legal_name", "Nyt Selskab ApS"), ("country_code", "DK"), ("local_currency", "DKK")), 4, group.EntityId, new DateOnly(2026, 1, 1)));
+        Assert.True(made.Status == CommandStatus.Ok, Describe(made));
+        Guid id = made.Value!.EntityId;
+        Assert.Equal("DRAFT", await t.ScalarAsync<string>("select status from core.company where tenant_id = @t and company_id = @c", ("t", t.TenantId), ("c", id)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.ledger where tenant_id = @t and company_id = @c and ledger_code = 'L1'", ("t", t.TenantId), ("c", id)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.group_membership where tenant_id = @t and company_id = @c and group_id = @g", ("t", t.TenantId), ("c", id), ("g", group.EntityId)));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.company_setting_version where tenant_id = @t and company_id = @c", ("t", t.TenantId), ("c", id)));
+        Assert.Equal(4, await t.ScalarAsync<int>("select c.first_month from core.company x join core.fiscal_calendar c on c.tenant_id = x.tenant_id and c.calendar_id = x.fiscal_calendar_id where x.tenant_id = @t and x.company_id = @c", ("t", t.TenantId), ("c", id)));
+
+        var dup = await cmds.CreateCompanyAsync(t.TenantId, Config(t, "c2"), new(D(("company_code", "NEW1"), ("legal_name", "x"), ("country_code", "DK"), ("local_currency", "DKK")), null, null, null));
+        Assert.Contains("CONFIG.DUPLICATE_CODE", Codes(dup));
+        var badCode = await cmds.CreateCompanyAsync(t.TenantId, Config(t, "c3"), new(D(("company_code", "a b"), ("legal_name", "x"), ("country_code", "DK"), ("local_currency", "DKK")), null, null, null));
+        Assert.Contains("SCHEMA.INVALID_VALUE", Codes(badCode));
+        var again = await cmds.CreateCompanyAsync(t.TenantId, Config(t, "c1"),
+            new(D(("company_code", "NEW1"), ("legal_name", "Nyt Selskab ApS"), ("country_code", "DK"), ("local_currency", "DKK")), 4, group.EntityId, new DateOnly(2026, 1, 1)));
+        Assert.True(again.IdempotentReplay, Describe(again));
+    }
+
+    [Fact]
+    public async Task AssignGroupMovesTheCompanyFromADateAndRefusesNoChangeAndBackdating()
+    {
+        var t = await TestTenant.CreateAsync();
+        var a = await CreateGroup(t, "g1", "GA");
+        var b = await CreateGroup(t, "g2", "GB");
+        var cmds = new OrganisationCommands(t.App);
+        var first = await cmds.AssignGroupAsync(t.TenantId, Config(t, "m1"), new(t.CompanyId, a.EntityId, new DateOnly(2030, 1, 1)));
+        Assert.True(first.Status == CommandStatus.Ok, Describe(first));
+        var same = await cmds.AssignGroupAsync(t.TenantId, Config(t, "m2"), new(t.CompanyId, a.EntityId, new DateOnly(2030, 6, 1)));
+        Assert.Contains("SCHEMA.NO_EFFECTIVE_CHANGE", Codes(same));
+        var back = await cmds.AssignGroupAsync(t.TenantId, Config(t, "m3"), new(t.CompanyId, b.EntityId, new DateOnly(2030, 1, 1)));
+        Assert.Contains("SCHEMA.INVALID_VALUE", Codes(back));
+        var move = await cmds.AssignGroupAsync(t.TenantId, Config(t, "m4"), new(t.CompanyId, b.EntityId, new DateOnly(2031, 1, 1)));
+        Assert.True(move.Status == CommandStatus.Ok, Describe(move));
+        Assert.Equal(1L, await t.ScalarAsync<long>("select count(*) from core.group_membership where tenant_id = @t and company_id = @c and group_id = @g and valid_from = '2030-01-01' and valid_to = '2031-01-01'",
+            ("t", t.TenantId), ("c", t.CompanyId), ("g", a.EntityId)));
+    }
 }

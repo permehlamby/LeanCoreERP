@@ -424,6 +424,13 @@ public static class OrganisationFields
         new("group_currency", MasterKind.Currency, 0, false), new("inventory_cost_scope", MasterKind.Code, 50, false, ["COMPANY", "WAREHOUSE"])
     ];
 
+    /// <summary>What a company is created with besides the descriptive data: code, country and currencies are fixed by the guard once the company has postings.</summary>
+    public static readonly IReadOnlyList<MasterField> CompanyCreateOnly =
+    [
+        new("company_code", MasterKind.Code, 50, false), new("country_code", MasterKind.Country, 0, false),
+        new("local_currency", MasterKind.Currency, 0, false), new("reporting_currency", MasterKind.Currency)
+    ];
+
     public static readonly IReadOnlyList<MasterField> CompanyData =
     [
         new("legal_name", MasterKind.Text, 200, false),
@@ -432,6 +439,8 @@ public static class OrganisationFields
     ];
 }
 
+public sealed record CreateCompanyRequest(IReadOnlyDictionary<string, object?> Fields, int? FirstMonth, Guid? GroupId, DateOnly? ValidFrom);
+public sealed record AssignCompanyGroupRequest(Guid CompanyId, Guid GroupId, DateOnly ValidFrom);
 public sealed record CreateCompanyGroupRequest(IReadOnlyDictionary<string, object?> Fields);
 public sealed record UpdateCompanyGroupRequest(Guid GroupId, long ExpectedVersion, IReadOnlyDictionary<string, object?> Fields);
 public sealed record UpdateCompanyRequest(Guid CompanyId, long ExpectedVersion, IReadOnlyDictionary<string, object?> Fields);
@@ -441,6 +450,10 @@ public static class MasterRulesOrganisation
     public static byte[] Fingerprint(CreateCompanyGroupRequest r) => MasterRules.Fingerprint("company-groups:create", MasterRules.Text(r.Fields));
     public static byte[] Fingerprint(UpdateCompanyGroupRequest r) =>
         MasterRules.Fingerprint("company-groups:update", r.GroupId.ToString("D") + "|" + r.ExpectedVersion + "|" + MasterRules.Text(r.Fields));
+    public static byte[] Fingerprint(CreateCompanyRequest r) =>
+        MasterRules.Fingerprint("companies:create", MasterRules.Text(r.Fields) + "|" + r.FirstMonth + "|" + r.GroupId + "|" + r.ValidFrom?.ToString("yyyy-MM-dd"));
+    public static byte[] Fingerprint(AssignCompanyGroupRequest r) =>
+        MasterRules.Fingerprint("group-memberships:assign", $"{r.CompanyId:D}|{r.GroupId:D}|{r.ValidFrom:yyyy-MM-dd}");
     public static byte[] Fingerprint(UpdateCompanyRequest r) =>
         MasterRules.Fingerprint("companies:update", r.CompanyId.ToString("D") + "|" + r.ExpectedVersion + "|" + MasterRules.Text(r.Fields));
 }
