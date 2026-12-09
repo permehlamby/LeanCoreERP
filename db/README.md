@@ -357,3 +357,5 @@ inside one transaction, deletes in foreign key order, switches them on again and
 on a tenant with documents, a reversal, period events and outbox events, and that another tenant stays intact. In the Supabase
 SQL Editor run it without selecting text, and answer "Run without RLS". To remove one tenant only, run
 `select set_config('cleanup.only_tenant', '<tenant id>', false);` in the same session first.
+
+| F-IMPL-161 | Organisation maintenance (07, 5.3, 5.4, 11.1): migration 0083 gives `company_group` a `row_version` and lets `cmd_config` read `stock_document` and `group_membership`. `company-groups:create/update/deactivate/reactivate` and `companies:update` (write.config) in OrganisationCommands; `company-groups:list/get` and `group-memberships:list` as read specs. A company is still created by the platform CLI. Group currency fixed once the group has members, cost scope once a member has stock documents. Tests: OrganisationCommandTests (not run, no DB). |

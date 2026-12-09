@@ -414,3 +414,33 @@ public static class MasterRules
     public static byte[] Fingerprint(UpdatePaymentTermsRequest r) =>
         Fingerprint("payment-terms:update", r.PaymentTermsId.ToString("D") + "|" + r.ExpectedVersion + "|" + Text(r.Fields));
 }
+
+/// <summary>The fields of the organisation commands (07, 5.3, 5.4): the group and the descriptive data of a company. Country, currencies and calendar of a company are never set by a command.</summary>
+public static class OrganisationFields
+{
+    public static readonly IReadOnlyList<MasterField> Group =
+    [
+        new("group_code", MasterKind.Code, 50, false), new("name", MasterKind.Text, 100, false),
+        new("group_currency", MasterKind.Currency, 0, false), new("inventory_cost_scope", MasterKind.Code, 50, false, ["COMPANY", "WAREHOUSE"])
+    ];
+
+    public static readonly IReadOnlyList<MasterField> CompanyData =
+    [
+        new("legal_name", MasterKind.Text, 200, false),
+        new("legal_registration_id", MasterKind.Text, 50), new("legal_registration_scheme", MasterKind.Code, 50),
+        new("electronic_address", MasterKind.Text, 100), new("electronic_address_scheme", MasterKind.Code, 50)
+    ];
+}
+
+public sealed record CreateCompanyGroupRequest(IReadOnlyDictionary<string, object?> Fields);
+public sealed record UpdateCompanyGroupRequest(Guid GroupId, long ExpectedVersion, IReadOnlyDictionary<string, object?> Fields);
+public sealed record UpdateCompanyRequest(Guid CompanyId, long ExpectedVersion, IReadOnlyDictionary<string, object?> Fields);
+
+public static class MasterRulesOrganisation
+{
+    public static byte[] Fingerprint(CreateCompanyGroupRequest r) => MasterRules.Fingerprint("company-groups:create", MasterRules.Text(r.Fields));
+    public static byte[] Fingerprint(UpdateCompanyGroupRequest r) =>
+        MasterRules.Fingerprint("company-groups:update", r.GroupId.ToString("D") + "|" + r.ExpectedVersion + "|" + MasterRules.Text(r.Fields));
+    public static byte[] Fingerprint(UpdateCompanyRequest r) =>
+        MasterRules.Fingerprint("companies:update", r.CompanyId.ToString("D") + "|" + r.ExpectedVersion + "|" + MasterRules.Text(r.Fields));
+}

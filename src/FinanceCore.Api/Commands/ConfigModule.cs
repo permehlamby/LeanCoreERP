@@ -30,6 +30,12 @@ public sealed class ConfigModule : ICommandModule
         catalog.Add<MasterStatusRequest, MasterResult>("gl-accounts:deactivate", GlAccountCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<GlAccountCommands>().DeactivateAsync(t, c, r, ct));
         catalog.Add<MasterStatusRequest, MasterResult>("gl-accounts:reactivate", GlAccountCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<GlAccountCommands>().ReactivateAsync(t, c, r, ct));
 
+        catalog.Add<CreateCompanyGroupRequest, MasterResult>("company-groups:create", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().CreateGroupAsync(t, c, r, ct));
+        catalog.Add<UpdateCompanyGroupRequest, MasterResult>("company-groups:update", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().UpdateGroupAsync(t, c, r, ct));
+        catalog.Add<MasterStatusRequest, MasterResult>("company-groups:deactivate", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().DeactivateGroupAsync(t, c, r, ct));
+        catalog.Add<MasterStatusRequest, MasterResult>("company-groups:reactivate", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().ReactivateGroupAsync(t, c, r, ct));
+        catalog.Add<UpdateCompanyRequest, MasterResult>("companies:update", OrganisationCommands.Permission, (sp, t, c, r, ct) => sp.GetRequiredService<OrganisationCommands>().UpdateCompanyAsync(t, c, r, ct));
+
         catalog.Add<CreatePaymentTermsRequest, MasterResult>("payment-terms:create", MasterRules.ConfigPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PaymentTermsCommands>().CreateAsync(t, c, r, ct));
         catalog.Add<UpdatePaymentTermsRequest, MasterResult>("payment-terms:update", MasterRules.ConfigPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PaymentTermsCommands>().UpdateAsync(t, c, r, ct));
         catalog.Add<MasterStatusRequest, MasterResult>("payment-terms:deactivate", MasterRules.ConfigPermission, (sp, t, c, r, ct) => sp.GetRequiredService<PaymentTermsCommands>().DeactivateAsync(t, c, r, ct));

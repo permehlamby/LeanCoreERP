@@ -43,6 +43,8 @@ public sealed class MasterReads(NpgsqlDataSource source)
     public static readonly IReadOnlyList<MasterReadSpec> SetupSpecs =
     [
         new("companies", "company", "company_id", ["company_code", "country_code", "status", "local_currency"], "company_code", NoActiveFlag: true),
+        new("company-groups", "company_group", "group_id", ["group_code", "group_currency"], "group_code"),
+        new("group-memberships", "group_membership", "company_id", ["company_id", "group_id"], "company_id, valid_from", NoActiveFlag: true, NoGet: true),
         new("ledgers", "ledger", "ledger_id", ["company_id", "ledger_code", "is_default"], "company_id, ledger_code"),
         new("gl-accounts", "gl_account", "account_id", ["company_id", "account_no", "account_type", "account_group", "standard_account_code", "open_item_mode", "currency_code", "posting_blocked"], "company_id, account_no"),
         new("fiscal-calendars", "fiscal_calendar", "calendar_id", ["calendar_code"], "calendar_code", NoActiveFlag: true),
