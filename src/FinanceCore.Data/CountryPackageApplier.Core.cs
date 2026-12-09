@@ -165,6 +165,31 @@ public sealed partial class CountryPackageApplier
             items.Add(new AppliedItem((string)a["item_id"]!, "NUMBER_SERIES_ASSIGNMENT", "CREATED", seriesId.ToString("D")));
         }
 
+        // the company setting (07, 5.5): the e-invoice rule set of the package. A company that has one keeps it. Otherwise the current version gets it when it starts at or after the first fiscal year (it was
+        // never in force for an earlier document), else a new version from the first fiscal year copies the current one and adds it. The other columns of the package are platform defaults and are not applied.
+        foreach (JsonObject o in Objects(Read(Path.Combine(dir, "core", "company_setting_version.json"))))
+        {
+            string? ruleSet = (string?)o["einvoice_rule_set"];
+            string itemId = (string)o["item_id"]!;
+            string where = "tenant_id = @t and company_id = '" + company.CompanyId + "'::uuid";
+            if (ruleSet is null || await ScalarAsync(tenantId, "select einvoice_rule_set from core.company_setting_version where " + where + " order by effective_from desc limit 1", ct) is string)
+            {
+                items.Add(new AppliedItem(itemId, "COMPANY_SETTING_VERSION", "SKIPPED_EXISTS"));
+                continue;
+            }
+            var from = new DateTime(inputs.FirstFiscalYearStart.Year, inputs.FirstFiscalYearStart.Month, inputs.FirstFiscalYearStart.Day, 0, 0, 0, DateTimeKind.Utc);
+            if (await ScalarAsync(tenantId, "select effective_from from core.company_setting_version where " + where + " order by effective_from desc limit 1", ct) is not DateTime current)
+                throw new ProvisioningException("PACKAGE.REFERENCE_UNRESOLVED", $"{itemId}: the company has no setting version");
+            if (current >= from)
+                await ExecuteAsync(tenantId, "update core.company_setting_version set einvoice_rule_set = @rs where " + where + " and effective_from = @cur and einvoice_rule_set is null", ct, ("rs", ruleSet), ("cur", current));
+            else
+                await ExecuteAsync(tenantId,
+                    "insert into core.company_setting_version (tenant_id, company_id, effective_from, tax_rounding_mode, tax_amount_tolerance, rate_override_tolerance_pct, soft_close_requires_reason, einvoice_rule_set) " +
+                    "select tenant_id, company_id, @from, tax_rounding_mode, tax_amount_tolerance, rate_override_tolerance_pct, soft_close_requires_reason, @rs from core.company_setting_version where " + where + " and effective_from = @cur", ct,
+                    ("from", from), ("rs", ruleSet), ("cur", current));
+            items.Add(new AppliedItem(itemId, "COMPANY_SETTING_VERSION", "CREATED"));
+        }
+
         // the record of the apply (18, 7.1), scope CORE
         string manifestDigest = ManifestDigest(dir);
         Guid appliedId = Guid.NewGuid();

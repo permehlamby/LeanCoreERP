@@ -1,13 +1,16 @@
 {
   "resource": "number-series",
-  "note": "Gapless is_legal is stricter than the EU invoice rule (sequential, unique; UNVERIFIED) and is accepted. include_fiscal_year is true on every series (04, 5.1). Order and fulfilment document types (11) are not in v0.1: their type codes must be added from 11 before orders are used (readiness check 07, 11.3)",
+  "note": "Gapless is_legal is stricter than the EU invoice rule (sequential, unique; UNVERIFIED) and is accepted. include_fiscal_year is true on every series (04, 5.1). Order, fulfilment and stock document types (10, 11) are in from 0.5.0 (F-DK-26)",
   "series": [
     { "item_id": "DK-NUM-AR", "ref": "ser_ar", "series_code": "AR-INV", "description": "Debitorfakturaer og kreditnotaer", "prefix": "AR", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": true },
     { "item_id": "DK-NUM-AP", "ref": "ser_ap", "series_code": "AP-INV", "description": "Kreditorfakturaer og kreditnotaer", "prefix": "AP", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": true },
     { "item_id": "DK-NUM-PAY", "ref": "ser_pay", "series_code": "PAY", "description": "Betalinger", "prefix": "PAY", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": true },
     { "item_id": "DK-NUM-GL", "ref": "ser_gl", "series_code": "GL-JRN", "description": "Finansposteringer og systemposteringer", "prefix": "GL", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": true },
     { "item_id": "DK-NUM-STK", "ref": "ser_stk", "series_code": "STK", "description": "Lagerbevægelser og afledte bilag", "prefix": "STK", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": true },
-    { "item_id": "DK-NUM-MIG", "ref": "ser_mig", "series_code": "MIG", "description": "Migreringsbilag (ikke juridisk serie)", "prefix": "MIG", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": false }
+    { "item_id": "DK-NUM-MIG", "ref": "ser_mig", "series_code": "MIG", "description": "Migreringsbilag (ikke juridisk serie)", "prefix": "MIG", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": false },
+    { "item_id": "DK-NUM-SO", "ref": "ser_so", "series_code": "SO-ORD", "description": "Salgsordrer", "prefix": "SO", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": false },
+    { "item_id": "DK-NUM-PO", "ref": "ser_po", "series_code": "PO-ORD", "description": "Indkøbsordrer", "prefix": "PO", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": false },
+    { "item_id": "DK-NUM-FUL", "ref": "ser_ful", "series_code": "FUL", "description": "Leverancer, modtagelser, returvarer og dropship-bekræftelser", "prefix": "FU", "include_fiscal_year": true, "separator": "-", "number_length": 6, "start_number": 1, "is_legal": false }
   ],
   "assignments": [
     { "item_id": "DK-NAS-01", "document_type": "AR_INVOICE", "series": "ser_ar" },
@@ -37,7 +40,22 @@
     { "item_id": "DK-NAS-25", "document_type": "OPENING_ITEMS", "series": "ser_mig" },
     { "item_id": "DK-NAS-26", "document_type": "HISTORY_SUMMARY", "series": "ser_mig" },
     { "item_id": "DK-NAS-27", "document_type": "CLOSING", "series": "ser_mig" },
-    { "item_id": "DK-NAS-28", "document_type": "STOCK_OPENING", "series": "ser_mig" }
+    { "item_id": "DK-NAS-28", "document_type": "STOCK_OPENING", "series": "ser_mig" },
+    { "item_id": "DK-NAS-29", "document_type": "SALES_ORDER", "series": "ser_so" },
+    { "item_id": "DK-NAS-30", "document_type": "PURCHASE_ORDER", "series": "ser_po" },
+    { "item_id": "DK-NAS-31", "document_type": "SALES_DELIVERY", "series": "ser_ful" },
+    { "item_id": "DK-NAS-32", "document_type": "PURCHASE_RECEIPT", "series": "ser_ful" },
+    { "item_id": "DK-NAS-33", "document_type": "SALES_RETURN", "series": "ser_ful" },
+    { "item_id": "DK-NAS-34", "document_type": "PURCHASE_RETURN", "series": "ser_ful" },
+    { "item_id": "DK-NAS-35", "document_type": "DROPSHIP_CONFIRMATION", "series": "ser_ful" },
+    { "item_id": "DK-NAS-36", "document_type": "STOCK_DOC_RECEIPT", "series": "ser_stk" },
+    { "item_id": "DK-NAS-37", "document_type": "STOCK_DOC_ISSUE", "series": "ser_stk" },
+    { "item_id": "DK-NAS-38", "document_type": "STOCK_DOC_ADJUSTMENT", "series": "ser_stk" },
+    { "item_id": "DK-NAS-39", "document_type": "STOCK_DOC_TRANSFER", "series": "ser_stk" },
+    { "item_id": "DK-NAS-40", "document_type": "STOCK_DOC_STATUS_CHANGE", "series": "ser_stk" },
+    { "item_id": "DK-NAS-41", "document_type": "STOCK_DOC_COST_ADJUSTMENT", "series": "ser_stk" },
+    { "item_id": "DK-NAS-42", "document_type": "STOCK_DOC_RETURN", "series": "ser_stk" },
+    { "item_id": "DK-NAS-43", "document_type": "STOCK_DOC_REVERSAL", "series": "ser_stk" }
   ],
   "assignment_defaults": { "ledger_id": null, "effective_from": "$input.first_fiscal_year_start" }
 }

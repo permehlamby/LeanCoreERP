@@ -1,5 +1,21 @@
 # DK country package: changelog
 
+## 0.5.0 (DRAFT, 2026-12-03)
+
+MINOR, brings the content in line with what the core now reads for orders, stock, invoicing and the e-invoice data set (F-DK-26). 673 core items (0.4.1: 638), none VERIFIED. `package apply-core` (F-IMPL-39b) applies the chart, terms, retention, roles, account determination and number series of this package, so the content below is applied with it, and the e-invoice rule set of the company setting (the other setting values are platform defaults and are not applied).
+
+| Ref | Finding | Effect |
+|---|---|---|
+| F-DK-26 | The package had no number series for orders, deliveries, receipts, returns, dropship confirmations and the stock documents (`STOCK_DOC_*`), which the core reads, so a company set up from the package got `SERIES.NO_ASSIGNMENT` on them | Three series (SO-ORD, PO-ORD, FUL) and 15 assignments (`SALES_ORDER`, `PURCHASE_ORDER`, `SALES_DELIVERY`, `PURCHASE_RECEIPT`, `SALES_RETURN`, `PURCHASE_RETURN`, `DROPSHIP_CONFIRMATION`, and `STOCK_DOC_RECEIPT`, `_ISSUE`, `_ADJUSTMENT`, `_TRANSFER`, `_STATUS_CHANGE`, `_COST_ADJUSTMENT`, `_RETURN`, `_REVERSAL` on the STK series). The new series are not legal series |
+| F-DK-26 | No account determination: the roles of 07, 6.3 that inventory and order journals resolve were not in the package | New file `core/account_determination.json`: 12 catch-all rules (INVENTORY, COGS, GR_IR, GR_IR_WRITE_OFF, LANDED_COST_CLEARING, ADJUSTMENT_GAIN, ADJUSTMENT_LOSS, NEG_STOCK_VARIANCE, REVENUE, PURCHASE_EXPENSE, AR_CONTROL, AP_CONTROL). Eight suffixed accounts of standard accounts carry the stock roles (6140-L, 1610-V, 1610-W, 7440-G, 7440-L, 1770-G, 1770-T, 1770-N); REVENUE, PURCHASE_EXPENSE, AR_CONTROL and AP_CONTROL use the standard accounts 1010, 1610, 6190 and 7440. All are package choices without legal claim. DROPSHIP_CLEARING falls back to GR_IR |
+| F-DK-27 | A journal document (JOURNAL) could not carry VAT: the core derives the transaction type only from AR and AP document types, and every rule of the package names SALES or PURCHASE, so `TAX.NO_RULE_MATCHED` followed whatever code the line named | New rule `DK-RUL-J01` in `core/tax_determination_rule.json`: DK to DK, no transaction type, priority 90, default S01, the domestic sales and purchase codes as alternatives. AR and AP documents keep their rules (priority 20). 674 core items |
+| F-DK-26 | The e-invoice completeness check was off | `einvoice_rule_set` EN16931_2017_A1 in the company setting. The term list of that rule set is a first reading, not verified against the standard, so a reported gap is a hint |
+
+The first apply of the whole chart (F-IMPL-162) found that 32 official account names are longer than 100 characters (up to 164): `core.gl_account.name` is now 200 characters (migration 0084), no name is shortened.
+
+Open: the legal reviewer is still to be named, no item is VERIFIED, the accounts above are to be confirmed with the first Danish client, and the Danish rules (VAT codes, bookkeeping act, Peppol payment rules, the pain.001 change of 2027-04-01) have not been checked against current sources since 0.4.0.
+
+
 ## 0.4.1 (DRAFT, 2026-11-12)
 
 PATCH, found by the first apply of the package to a company (F-IMPL-39). No item is added or removed, 638 core items, none VERIFIED.

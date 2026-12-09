@@ -131,7 +131,7 @@ public static class GlAccountFields
     public static readonly string[] AccountTypes = ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"];
     public static readonly IReadOnlyList<MasterField> Fields =
     [
-        new("account_no", MasterKind.Code, 50, false), new("name", MasterKind.Text, 100, false),
+        new("account_no", MasterKind.Code, 50, false), new("name", MasterKind.Text, 200, false),
         new("account_type", MasterKind.Code, 50, false, AccountTypes),
         new("account_group", MasterKind.Code, 50), new("standard_account_code", MasterKind.Code, 50),
         new("open_item_mode", MasterKind.Code, 50, false, ["NONE", "CONTROL", "GL_OPEN_ITEM"]),

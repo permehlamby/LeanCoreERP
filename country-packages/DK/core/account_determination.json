@@ -1,0 +1,90 @@
+{
+  "resource": "account-determinations",
+  "note": "Roles of 07, 6.3 that account_determination resolves for the inventory and order journals (10, 7, 11, 3.3). One catch-all rule per role (no item group, warehouse, supplier or item key, priority 1); a company refines them with narrower rules of higher priority. All accounts are package choices without legal claim and UNVERIFIED (F-DK-26). DROPSHIP_CLEARING has no rule: it falls back to GR_IR (07, 6.3). Intercompany roles are per counterpart company and cannot be package content. The standard accounts 1010 (REVENUE), 1610 (PURCHASE_EXPENSE), 6190 (AR_CONTROL) and 7440 (AP_CONTROL) are used directly",
+  "objects": [
+    {
+      "item_id": "DK-DET-0001",
+      "role_code": "INVENTORY",
+      "account": "acc_6140-L",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0002",
+      "role_code": "COGS",
+      "account": "acc_1610-V",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0003",
+      "role_code": "GR_IR",
+      "account": "acc_7440-G",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0004",
+      "role_code": "GR_IR_WRITE_OFF",
+      "account": "acc_1610-W",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0005",
+      "role_code": "LANDED_COST_CLEARING",
+      "account": "acc_7440-L",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0006",
+      "role_code": "ADJUSTMENT_GAIN",
+      "account": "acc_1770-G",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0007",
+      "role_code": "ADJUSTMENT_LOSS",
+      "account": "acc_1770-T",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0008",
+      "role_code": "NEG_STOCK_VARIANCE",
+      "account": "acc_1770-N",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0009",
+      "role_code": "REVENUE",
+      "account": "acc_1010",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0010",
+      "role_code": "PURCHASE_EXPENSE",
+      "account": "acc_1610",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0011",
+      "role_code": "AR_CONTROL",
+      "account": "acc_6190",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    },
+    {
+      "item_id": "DK-DET-0012",
+      "role_code": "AP_CONTROL",
+      "account": "acc_7440",
+      "priority": 1,
+      "valid_from": "APPLY_TIME"
+    }
+  ]
+}

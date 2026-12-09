@@ -36,7 +36,8 @@ public class CountryPackageTests
         Assert.Equal(("DK", "DRAFT"), (r.PackageCode, r.State));
         Assert.Equal((10, 10, 10, 2, 1, 4, 1), (Count(r, "TAX_CODE"), Count(r, "TAX_CODE_VERSION"), Count(r, "TAX_RETURN_BOX"), Count(r, "TAX_CLASS"),
             Count(r, "VAT_REGISTRATION"), Count(r, "VAT_DEDUCTION_KEY"), Count(r, "ACCOUNT_ROLE_ASSIGNMENT")));
-        Assert.Equal(2, Count(r, "TAX_DETERMINATION_RULE"));                                    // the sales rule and the purchase rule of the domestic scenario
+        Assert.Equal(3, Count(r, "TAX_DETERMINATION_RULE"));                                    // the sales rule, the purchase rule and the journal rule (no transaction type) of the domestic scenario
+        Assert.Equal(90, await t.ScalarAsync<int>("select priority::int from core.tax_determination_rule where tenant_id = @t and transaction_type is null", ("t", t.TenantId)));
         Assert.Equal(0, Count(r, "VAT_DEDUCTION_RATE"));                                         // a rate is a company input
         Assert.True(Count(r, "GL_ACCOUNT") >= 3);
 
@@ -119,7 +120,7 @@ public class CountryPackageTests
         Assert.Equal(1, Count(r, "VAT_DEDUCTION_RATE"));
         Assert.Equal(80m, await t.ScalarAsync<decimal>("select rate_pct from core.vat_deduction_rate where tenant_id = @t and key_code = 'PRO_RATA'", ("t", t.TenantId)));
         Assert.Equal("PROVISIONAL", await t.ScalarAsync<string>("select rate_status from core.vat_deduction_rate where tenant_id = @t and key_code = 'PRO_RATA'", ("t", t.TenantId)));
-        Assert.Equal(10L, await t.ScalarAsync<long>("select count(*) from core.tax_determination_rule where tenant_id = @t", ("t", t.TenantId)));
+        Assert.Equal(11L, await t.ScalarAsync<long>("select count(*) from core.tax_determination_rule where tenant_id = @t", ("t", t.TenantId)));
         Assert.True(await t.ScalarAsync<long>("select count(*) from core.tax_code_version where tenant_id = @t and deduction_key is not null", ("t", t.TenantId)) > 0);
     }
 
@@ -168,6 +169,13 @@ public class CountryPackageCoreTests
         Assert.True(await t.ScalarAsync<long>("select count(*) from core.gl_account where tenant_id = @t and standard_account_code is not null and standard_account_code <> account_no", ("t", t.TenantId)) >= 0);
         Assert.Equal("1010", await t.ScalarAsync<string>("select standard_account_code from core.gl_account where tenant_id = @t and account_no = '1010'", ("t", t.TenantId)));
         Assert.True(await t.ScalarAsync<long>("select count(*) from core.account_determination where tenant_id = @t", ("t", t.TenantId)) > 0);
+        Assert.Equal(12L, await t.ScalarAsync<long>("select count(distinct role_code) from core.account_determination where tenant_id = @t and company_id = @c", ("t", t.TenantId), ("c", t.CompanyId)));
+        Assert.Equal(1, Count(r, "COMPANY_SETTING_VERSION"));
+        Assert.Equal("EN16931_2017_A1", await t.ScalarAsync<string>("select einvoice_rule_set from core.company_setting_version where tenant_id = @t and company_id = @c order by effective_from desc limit 1", ("t", t.TenantId), ("c", t.CompanyId)));
+        // the series that orders, fulfilment and stock documents read (0.5.0, F-DK-26): every one of them is assigned, so none is refused with SERIES.NO_ASSIGNMENT
+        string[] read = ["SALES_ORDER", "PURCHASE_ORDER", "SALES_DELIVERY", "PURCHASE_RECEIPT", "SALES_RETURN", "PURCHASE_RETURN", "DROPSHIP_CONFIRMATION", "STOCK_DOC_RECEIPT", "STOCK_DOC_ISSUE",
+            "STOCK_DOC_ADJUSTMENT", "STOCK_DOC_TRANSFER", "STOCK_DOC_STATUS_CHANGE", "STOCK_DOC_COST_ADJUSTMENT", "STOCK_DOC_RETURN", "STOCK_DOC_REVERSAL"];
+        Assert.Equal((long)read.Length, await t.ScalarAsync<long>("select count(*) from core.number_series_assignment where tenant_id = @t and company_id = @c and document_type = any(@types)", ("t", t.TenantId), ("c", t.CompanyId), ("types", read)));
         Assert.Equal((long)r.Items.Count, await t.ScalarAsync<long>("select count(*) from core.applied_config_package_item where tenant_id = @t and applied_id = @a", ("t", t.TenantId), ("a", r.AppliedId)));
         Assert.Equal("CORE", await t.ScalarAsync<string>("select scope from core.applied_config_package where tenant_id = @t and applied_id = @a", ("t", t.TenantId), ("a", r.AppliedId)));
 
