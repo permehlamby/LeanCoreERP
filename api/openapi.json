@@ -62655,12 +62655,16 @@
           },
           "include_extensions": {
             "type": "boolean"
+          },
+          "include_relations": {
+            "type": "boolean"
           }
         },
         "required": [
           "partner_id",
           "include_pii",
-          "include_extensions"
+          "include_extensions",
+          "include_relations"
         ]
       },
       "GetStockDocumentRequest": {
@@ -66639,6 +66643,15 @@
             ],
             "additionalProperties": true,
             "description": "A set of named fields. The fields the command knows are typed by their kind (07, 11.1)"
+          },
+          "relations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PartnerRelationRead"
+            }
           }
         },
         "required": [
@@ -66669,6 +66682,61 @@
         "required": [
           "company_id",
           "fields"
+        ]
+      },
+      "PartnerRelationRead": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "company_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_customer": {
+            "type": "boolean"
+          },
+          "is_supplier": {
+            "type": "boolean"
+          },
+          "default_payment_terms_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "default_currency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_block": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dunning_block": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "row_version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "company_id",
+          "is_customer",
+          "is_supplier",
+          "status",
+          "row_version"
         ]
       },
       "PartnerResult": {

@@ -10,8 +10,7 @@ namespace FinanceCore.Data;
 /// business-partners:get and :list (09, 3, 5): the partner master without personal data with read.config, and with include_pii the personal data of 07, 9.2 with
 /// read.pii. Without read.pii the personal fields are left out (not masked) and the response says pii_omitted. Every personal-data read writes its rows to
 /// read_access_log in the same transaction (5.2): one row per partner and field group (PII_IDENTITY, PII_ADDRESS, PII_CONTACT), with the position in a list.
-/// A RESTRICTED partner (12, 5.3) is read only for the statutory purpose. business-partners:search (5.3) finds partners by prefix or contains on the personal fields, needs read.pii and logs the field group SEARCH and the groups of the fields returned. Not built: company_relations,
-/// tax_registrations and bank accounts as includes, extensions, the filter ic_company_id.
+/// A RESTRICTED partner (12, 5.3) is read only for the statutory purpose. business-partners:search (5.3) finds partners by prefix or contains on the personal fields, needs read.pii and logs the field group SEARCH and the groups of the fields returned. Relations to companies come with include_relations on :get (without credit limits). Not built: tax_registrations and bank accounts as includes, extensions, the filter ic_company_id.
 /// </summary>
 public sealed class PartnerReads(NpgsqlDataSource source)
 {
@@ -77,6 +76,18 @@ public sealed class PartnerReads(NpgsqlDataSource source)
         {
             if (Restricted(partner, req.PurposeCode) is { } restricted) return Reject<PartnerResult>(restricted);
             if (partner.Pii is not null) await LogAsync(tx, tenantId, ctx, partner, Operation + ":get", req.PurposeCode, null, ct);
+        }
+        if (req.IncludeRelations)
+        {
+            var relations = new List<PartnerRelationRead>();
+            await using var cmd = tx.Command(
+                "select company_id, is_customer, is_supplier, default_payment_terms_id, default_currency, payment_block, dunning_block, status, row_version " +
+                "from core.partner_company_relation where tenant_id = @t and partner_id = @p order by company_id");
+            cmd.Parameters.AddWithValue("t", tenantId); cmd.Parameters.AddWithValue("p", partner.PartnerId);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                relations.Add(new PartnerRelationRead(r.GetGuid(0), r.GetBoolean(1), r.GetBoolean(2), r.IsDBNull(3) ? null : r.GetGuid(3), Text(r, 4)?.Trim(), Text(r, 5), Text(r, 6), r.GetString(7), r.GetInt64(8)));
+            partner = partner with { Relations = relations };
         }
         if (req.IncludeExtensions) partner = partner with { Extensions = (await ExtensionRead.LoadAsync(tx, tenantId, ctx, "BUSINESS_PARTNER", [partner.PartnerId.ToString("D")], Operation + ":get", ct))[partner.PartnerId.ToString("D")] };
         await tx.CommitAsync(ct);

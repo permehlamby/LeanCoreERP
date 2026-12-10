@@ -151,7 +151,7 @@ public static class DocumentContextRules
 }
 
 // ---- business-partners:get and :list (09, 3, 5)
-public sealed record GetPartnerRequest(Guid PartnerId, bool IncludePii = false, string? PurposeCode = null, bool IncludeExtensions = false);
+public sealed record GetPartnerRequest(Guid PartnerId, bool IncludePii = false, string? PurposeCode = null, bool IncludeExtensions = false, bool IncludeRelations = false);
 
 public sealed record ListPartnersRequest(
     string? CodePrefix = null, string? PartnerKind = null, bool? IsCustomer = null, bool? IsSupplier = null, string? Status = null, bool IncludePii = false,
@@ -168,7 +168,11 @@ public sealed record PartnerPiiRead(
 
 public sealed record PartnerRead(
     Guid PartnerId, string PartnerCode, string PartnerKind, bool IsCustomer, bool IsSupplier, Guid? IcCompanyId, string Status, string RestrictionStatus,
-    DateOnly? RetentionUntil, DateTime? AnonymisedAt, long RowVersion, PartnerPiiRead? Pii, IReadOnlyDictionary<string, object?>? Extensions = null);
+    DateOnly? RetentionUntil, DateTime? AnonymisedAt, long RowVersion, PartnerPiiRead? Pii, IReadOnlyDictionary<string, object?>? Extensions = null, IReadOnlyList<PartnerRelationRead>? Relations = null);
+
+/// <summary>The relation of a partner to one company (07, 9.3), as business-partners:get returns it with include_relations. The credit limit is not part of it (it is personal data for a PERSON).</summary>
+public sealed record PartnerRelationRead(
+    Guid CompanyId, bool IsCustomer, bool IsSupplier, Guid? DefaultPaymentTermsId, string? DefaultCurrency, string? PaymentBlock, string? DunningBlock, string Status, long RowVersion);
 
 public sealed record PartnerResult(PartnerRead Partner, bool PiiOmitted);
 

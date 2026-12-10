@@ -14,6 +14,7 @@ public sealed class MasterFieldsConverter : JsonConverter<IReadOnlyDictionary<st
 {
     private static readonly Dictionary<string, MasterKind> Kinds = MasterFields.Partner
         .Concat(MasterFields.Pii).Concat(MasterFields.Relation).Concat(MasterFields.PaymentTerms).Concat(GlAccountFields.Fields).Concat(OrganisationFields.Group).Concat(OrganisationFields.CompanyData).Concat(OrganisationFields.CompanyCreateOnly).Concat(DimensionFields.Type).Concat(DimensionFields.Value).Concat(TaxFields.TaxClass).Concat(TaxFields.RegistrationCreate).Concat(TaxFields.TaxCodeCreate).Concat(TaxFields.TaxCodeVersion).Concat(TaxFields.ReturnBoxFields).Concat(TaxFields.PartnerRegistrationCreate).Concat(TaxFields.RuleVersion).Concat(TaxFields.DeductionKeyCreate).Concat(TaxFields.DeductionRate)
+        .Concat(InventoryFields.ItemGroup).Concat(InventoryFields.Item).Concat(InventoryFields.ItemUnitConversionCreate).Concat(InventoryFields.UnitConversionCreate).Concat(InventoryFields.WarehouseCreate).Concat(InventoryFields.LocationCreate).Concat(InventoryFields.ItemCompanyCreate).Concat(InventoryFields.ItemWarehouseCreate).Concat(InventoryFields.CompanyBankAccountCreate)
         .GroupBy(f => f.Name).ToDictionary(g => g.Key, g => g.First().Kind);
 
     public override IReadOnlyDictionary<string, object?> Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
