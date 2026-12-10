@@ -76,6 +76,9 @@ public sealed partial class CountryPackageApplier
             Track((string)o["item_id"]!, "PAYMENT_TERMS", await terms.CreateAsync(tenantId, Context(prefix + (string)o["item_id"]!, Config), new(fields), ct));
         }
 
+        // the standard unit conversions of the tenant (10, 3.4): the same in every country, so built in (CountryPackageApplier.StandardUnits.cs)
+        await ApplyStandardUnitConversionsAsync(tenantId, prefix, items, ct);
+
         // retention rules: a rule that the company has for the class and country is left as it is (a second one would be a new version)
         JsonObject retention = Read(Path.Combine(dir, "core", "retention_rule.json"));
         JsonObject rd = (JsonObject)retention["defaults"]!;

@@ -182,4 +182,37 @@ public class CountryPackageCoreTests
         var again = await Apply(t);
         Assert.True(again.Items.All(i => i.Action != "CREATED"), string.Join(";", again.Items.Where(i => i.Action == "CREATED").Select(i => i.ItemId)));
     }
+
+    [Fact]
+    public async Task TheStandardUnitConversionsAreCreatedOnceAndAnExistingPairInEitherDirectionIsKept()
+    {
+        var t = await TestTenant.CreateReadyAsync();
+        // the tenant already has metre to centimetre: the standard pair centimetre to metre is the same pair and is left alone
+        var created = await new InventoryMasterCommands(TestTenant.AdminSource).CreateAsync("unit-conversions", t.TenantId, t.Context("pre-unit", "write.config"),
+            new(new Dictionary<string, object?> { ["from_unit"] = "MTR", ["to_unit"] = "CMT", ["factor"] = 100m }));
+        Assert.Equal(CommandStatus.Ok, created.Status);
+        var r = await Apply(t);
+
+        int total = CountryPackageApplier.StandardUnitConversions.Count;
+        Assert.Equal(total - 1, Count(r, "UNIT_CONVERSION"));
+        Assert.Equal(1, Count(r, "UNIT_CONVERSION", "SKIPPED_EXISTS"));
+        Assert.Equal((long)total, await t.ScalarAsync<long>("select count(*) from core.unit_conversion where tenant_id = @t", ("t", t.TenantId)));
+        Assert.Equal(0L, await t.ScalarAsync<long>("select count(*) from core.unit_conversion where tenant_id = @t and from_unit = 'CMT' and to_unit = 'MTR'", ("t", t.TenantId)));
+        Assert.Equal(100m, await t.ScalarAsync<decimal>("select factor from core.unit_conversion where tenant_id = @t and from_unit = 'MTR' and to_unit = 'CMT'", ("t", t.TenantId)));
+        // kilogram to tonne and centimetre to millimetre (as the inverse of the standard row) are there
+        Assert.Equal(0.001m, await t.ScalarAsync<decimal>("select factor from core.unit_conversion where tenant_id = @t and from_unit = 'KGM' and to_unit = 'TNE'", ("t", t.TenantId)));
+        Assert.Equal(0.1m, await t.ScalarAsync<decimal>("select factor from core.unit_conversion where tenant_id = @t and from_unit = 'MMT' and to_unit = 'CMT'", ("t", t.TenantId)));
+
+        var again = await Apply(t);
+        Assert.Equal(0, Count(again, "UNIT_CONVERSION"));
+        Assert.Equal(total, Count(again, "UNIT_CONVERSION", "SKIPPED_EXISTS"));
+    }
+
+    [Fact]
+    public void EveryStandardUnitConversionIsOnePairWithoutItsInverse()
+    {
+        var pairs = CountryPackageApplier.StandardUnitConversions;
+        Assert.Equal(pairs.Count, pairs.Select(p => string.Compare(p.From, p.To, StringComparison.Ordinal) < 0 ? (p.From, p.To) : (p.To, p.From)).Distinct().Count());
+        Assert.All(pairs, p => Assert.True(decimal.Parse(p.Factor, System.Globalization.CultureInfo.InvariantCulture) > 0));
+    }
 }

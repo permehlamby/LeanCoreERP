@@ -88,7 +88,7 @@ PK: (`tenant_id`, `item_id`). Unique (`tenant_id`, `item_no`).
 
 PK: (`tenant_id`, `item_id`, `unit_code`). `factor_to_base` (RATE: one `unit_code` = factor base units). Item-specific conversions, mainly for packaging units (pallet, carton), which override any general conversion.
 
-`unit_conversion` (M, tenant-level, Q11 decided): PK (`tenant_id`, `from_unit`, `to_unit`). `factor` (RATE: one `from_unit` = factor `to_unit`). Both units must have the same `dimension` in `ref_unit`. Used for general conversions such as kilogram to gram.
+`unit_conversion` (M, tenant-level, Q11 decided): PK (`tenant_id`, `from_unit`, `to_unit`). `factor` (RATE: one `from_unit` = factor `to_unit`). Both units must have the same `dimension` in `ref_unit`. Used for general conversions such as kilogram to gram. Built: `apply-core` creates 12 standard rows (mass, volume and length; one direction per pair, create-only, a pair that the tenant has in either direction is kept; the pound is left out because its factor to the tonne has no exact decimal form). They are built in (`CountryPackageApplier.StandardUnits.cs`) and not part of a country package, since they are the same in every country.
 
 Lookup for a line in unit U of an item with base unit B: (1) U equals B: factor 1. (2) The item's own row for U. (3) The tenant row U to B, or the inverse of B to U. No chaining of conversions. Nothing found: `INVENTORY.UNIT_CONVERSION_MISSING`. A converted quantity that does not fit the base quantity scale exactly (fraction beyond `quantity_scale` after conversion) is rejected with `INVENTORY.QUANTITY_SCALE_EXCEEDED` (Q12).
 
