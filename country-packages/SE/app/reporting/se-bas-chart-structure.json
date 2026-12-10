@@ -1,0 +1,418 @@
+{
+  "note": "App content (reporting). Account classes (one digit) and account groups (two digits) of BAS with the names as the author knows them, UNVERIFIED. Not accounts. The core account_group of a package account is H plus the two-digit group. Groups without a name here () hold accounts of the package but their BAS group name was not written down: the reviewer fills them from the official file. The structure of the income statement and balance sheet (årsredovisning, K2 and K3 mapping) is a later artefact",
+  "source_sha256": null,
+  "rows": [
+    {
+      "no": "1",
+      "kind": "CLASS",
+      "name": "Tillgångar"
+    },
+    {
+      "no": "10",
+      "kind": "GROUP",
+      "name": "Immateriella anläggningstillgångar",
+      "has_accounts": true
+    },
+    {
+      "no": "11",
+      "kind": "GROUP",
+      "name": "Byggnader och mark",
+      "has_accounts": true
+    },
+    {
+      "no": "12",
+      "kind": "GROUP",
+      "name": "Maskiner och inventarier",
+      "has_accounts": true
+    },
+    {
+      "no": "13",
+      "kind": "GROUP",
+      "name": "Finansiella anläggningstillgångar",
+      "has_accounts": true
+    },
+    {
+      "no": "14",
+      "kind": "GROUP",
+      "name": "Lager, produkter i arbete och pågående arbeten",
+      "has_accounts": true
+    },
+    {
+      "no": "15",
+      "kind": "GROUP",
+      "name": "Kundfordringar",
+      "has_accounts": true
+    },
+    {
+      "no": "16",
+      "kind": "GROUP",
+      "name": "Övriga kortfristiga fordringar",
+      "has_accounts": true
+    },
+    {
+      "no": "17",
+      "kind": "GROUP",
+      "name": "Förutbetalda kostnader och upplupna intäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "19",
+      "kind": "GROUP",
+      "name": "Kassa och bank",
+      "has_accounts": true
+    },
+    {
+      "no": "2",
+      "kind": "CLASS",
+      "name": "Eget kapital och skulder"
+    },
+    {
+      "no": "20",
+      "kind": "GROUP",
+      "name": "Eget kapital",
+      "has_accounts": true
+    },
+    {
+      "no": "21",
+      "kind": "GROUP",
+      "name": "Obeskattade reserver",
+      "has_accounts": true
+    },
+    {
+      "no": "22",
+      "kind": "GROUP",
+      "name": "Avsättningar",
+      "has_accounts": true
+    },
+    {
+      "no": "23",
+      "kind": "GROUP",
+      "name": "Långfristiga skulder",
+      "has_accounts": true
+    },
+    {
+      "no": "24",
+      "kind": "GROUP",
+      "name": "Kortfristiga skulder till kreditinstitut, kunder och leverantörer",
+      "has_accounts": true
+    },
+    {
+      "no": "25",
+      "kind": "GROUP",
+      "name": "Skatteskulder",
+      "has_accounts": true
+    },
+    {
+      "no": "26",
+      "kind": "GROUP",
+      "name": "Moms och särskilda punktskatter",
+      "has_accounts": true
+    },
+    {
+      "no": "27",
+      "kind": "GROUP",
+      "name": "Personalens skatter, avgifter och löneavdrag",
+      "has_accounts": true
+    },
+    {
+      "no": "28",
+      "kind": "GROUP",
+      "name": "Övriga kortfristiga skulder",
+      "has_accounts": true
+    },
+    {
+      "no": "29",
+      "kind": "GROUP",
+      "name": "Upplupna kostnader och förutbetalda intäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "3",
+      "kind": "CLASS",
+      "name": "Rörelsens inkomster/intäkter"
+    },
+    {
+      "no": "30",
+      "kind": "GROUP",
+      "name": "Huvudintäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "31",
+      "kind": "GROUP",
+      "name": "Huvudintäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "32",
+      "kind": "GROUP",
+      "name": "Huvudintäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "33",
+      "kind": "GROUP",
+      "name": "Huvudintäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "35",
+      "kind": "GROUP",
+      "name": "Fakturerade kostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "36",
+      "kind": "GROUP",
+      "name": "Rörelsens sidointäkter",
+      "has_accounts": false
+    },
+    {
+      "no": "37",
+      "kind": "GROUP",
+      "name": "Intäktskorrigeringar",
+      "has_accounts": true
+    },
+    {
+      "no": "39",
+      "kind": "GROUP",
+      "name": "Övriga rörelseintäkter",
+      "has_accounts": true
+    },
+    {
+      "no": "4",
+      "kind": "CLASS",
+      "name": "Utgifter/kostnader för varor, material och vissa köpta tjänster"
+    },
+    {
+      "no": "40",
+      "kind": "GROUP",
+      "name": "Inköp av varor och material",
+      "has_accounts": true
+    },
+    {
+      "no": "44",
+      "kind": "GROUP",
+      "name": "Momspliktiga inköp vid omvänd skattskyldighet i Sverige",
+      "has_accounts": true
+    },
+    {
+      "no": "45",
+      "kind": "GROUP",
+      "name": "Övriga momspliktiga inköp vid omvänd skattskyldighet",
+      "has_accounts": true
+    },
+    {
+      "no": "46",
+      "kind": "GROUP",
+      "name": "Legoarbeten och underentreprenader",
+      "has_accounts": true
+    },
+    {
+      "no": "47",
+      "kind": "GROUP",
+      "name": "Reduktion av inköpspriser",
+      "has_accounts": true
+    },
+    {
+      "no": "49",
+      "kind": "GROUP",
+      "name": "Förändring av lager, produkter i arbete och pågående arbeten",
+      "has_accounts": true
+    },
+    {
+      "no": "5",
+      "kind": "CLASS",
+      "name": "Övriga externa rörelseutgifter/kostnader"
+    },
+    {
+      "no": "50",
+      "kind": "GROUP",
+      "name": "Lokalkostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "52",
+      "kind": "GROUP",
+      "name": "Hyra av anläggningstillgångar",
+      "has_accounts": true
+    },
+    {
+      "no": "54",
+      "kind": "GROUP",
+      "name": "Förbrukningsinventarier och förbrukningsmaterial",
+      "has_accounts": true
+    },
+    {
+      "no": "56",
+      "kind": "GROUP",
+      "name": "Kostnader för transportmedel",
+      "has_accounts": true
+    },
+    {
+      "no": "57",
+      "kind": "GROUP",
+      "name": "Frakter och transporter",
+      "has_accounts": true
+    },
+    {
+      "no": "58",
+      "kind": "GROUP",
+      "name": "Resekostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "59",
+      "kind": "GROUP",
+      "name": "Reklam och PR",
+      "has_accounts": true
+    },
+    {
+      "no": "6",
+      "kind": "CLASS",
+      "name": "Övriga externa rörelseutgifter/kostnader"
+    },
+    {
+      "no": "60",
+      "kind": "GROUP",
+      "name": "Övriga försäljningskostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "61",
+      "kind": "GROUP",
+      "name": "Kontorsmateriel och trycksaker",
+      "has_accounts": true
+    },
+    {
+      "no": "62",
+      "kind": "GROUP",
+      "name": "Tele och post",
+      "has_accounts": true
+    },
+    {
+      "no": "63",
+      "kind": "GROUP",
+      "name": "Företagsförsäkringar och övriga riskkostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "64",
+      "kind": "GROUP",
+      "name": "Förvaltningskostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "65",
+      "kind": "GROUP",
+      "name": "Övriga externa tjänster",
+      "has_accounts": true
+    },
+    {
+      "no": "68",
+      "kind": "GROUP",
+      "name": "Inhyrd personal",
+      "has_accounts": true
+    },
+    {
+      "no": "69",
+      "kind": "GROUP",
+      "name": "Övriga externa kostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "7",
+      "kind": "CLASS",
+      "name": "Utgifter/kostnader för personal, avskrivningar m.m."
+    },
+    {
+      "no": "70",
+      "kind": "GROUP",
+      "name": "Löner till kollektivanställda",
+      "has_accounts": true
+    },
+    {
+      "no": "72",
+      "kind": "GROUP",
+      "name": "Löner till tjänstemän och företagsledare",
+      "has_accounts": true
+    },
+    {
+      "no": "73",
+      "kind": "GROUP",
+      "name": "Kostnadsersättningar och naturaförmåner",
+      "has_accounts": true
+    },
+    {
+      "no": "74",
+      "kind": "GROUP",
+      "name": "Pensionskostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "75",
+      "kind": "GROUP",
+      "name": "Sociala och andra avgifter enligt lag och avtal",
+      "has_accounts": true
+    },
+    {
+      "no": "76",
+      "kind": "GROUP",
+      "name": "Övriga personalkostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "77",
+      "kind": "GROUP",
+      "name": "Nedskrivningar och återföring av nedskrivningar",
+      "has_accounts": true
+    },
+    {
+      "no": "78",
+      "kind": "GROUP",
+      "name": "Avskrivningar enligt plan",
+      "has_accounts": true
+    },
+    {
+      "no": "79",
+      "kind": "GROUP",
+      "name": "Övriga rörelsekostnader",
+      "has_accounts": true
+    },
+    {
+      "no": "8",
+      "kind": "CLASS",
+      "name": "Finansiella och andra inkomster/intäkter och utgifter/kostnader"
+    },
+    {
+      "no": "80",
+      "kind": "GROUP",
+      "name": "Resultat från andelar i koncernföretag",
+      "has_accounts": true
+    },
+    {
+      "no": "83",
+      "kind": "GROUP",
+      "name": "Övriga ränteintäkter och liknande resultatposter",
+      "has_accounts": true
+    },
+    {
+      "no": "84",
+      "kind": "GROUP",
+      "name": "Räntekostnader och liknande resultatposter",
+      "has_accounts": true
+    },
+    {
+      "no": "88",
+      "kind": "GROUP",
+      "name": "Bokslutsdispositioner",
+      "has_accounts": true
+    },
+    {
+      "no": "89",
+      "kind": "GROUP",
+      "name": "Skatter och årets resultat",
+      "has_accounts": true
+    }
+  ]
+}

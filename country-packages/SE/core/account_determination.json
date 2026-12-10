@@ -1,0 +1,18 @@
+{
+  "resource": "account-determinations",
+  "note": "Roles of 07, 6.3 that account_determination resolves for the inventory and order journals (10, 7, 11, 3.3). One catch-all rule per role (priority 1); a company refines them with narrower rules of higher priority. All accounts are package choices without legal claim and UNVERIFIED. DROPSHIP_CLEARING has no rule: it falls back to GR_IR (07, 6.3). Intercompany roles cannot be package content. BAS accounts used directly: 1460 (INVENTORY), 3001 (REVENUE), 4010 (PURCHASE_EXPENSE), 1510 (AR_CONTROL), 2440 (AP_CONTROL). The other seven roles use suffixed accounts",
+  "objects": [
+    {"item_id":"SE-DET-0001","role_code":"INVENTORY","account":"acc_1460","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0002","role_code":"COGS","account":"acc_4010-V","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0003","role_code":"GR_IR","account":"acc_2440-G","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0004","role_code":"GR_IR_WRITE_OFF","account":"acc_4010-W","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0005","role_code":"LANDED_COST_CLEARING","account":"acc_2440-L","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0006","role_code":"ADJUSTMENT_GAIN","account":"acc_4960-G","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0007","role_code":"ADJUSTMENT_LOSS","account":"acc_4960-T","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0008","role_code":"NEG_STOCK_VARIANCE","account":"acc_4960-N","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0009","role_code":"REVENUE","account":"acc_3001","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0010","role_code":"PURCHASE_EXPENSE","account":"acc_4010","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0011","role_code":"AR_CONTROL","account":"acc_1510","priority":1,"valid_from":"APPLY_TIME"},
+    {"item_id":"SE-DET-0012","role_code":"AP_CONTROL","account":"acc_2440","priority":1,"valid_from":"APPLY_TIME"}
+  ]
+}

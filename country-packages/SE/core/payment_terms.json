@@ -1,0 +1,46 @@
+{
+  "resource": "payment-terms",
+  "note": "Commercial conventions, not law. Informational for the core (07, A4). Interest on late payment and the reminder fee are app content (dunning, 21)",
+  "objects": [
+    {
+      "item_id": "SE-PAY-CASH",
+      "code": "KONTANT",
+      "description": "Kontant",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 0,
+      "active": true
+    },
+    {
+      "item_id": "SE-PAY-N10",
+      "code": "NETTO10",
+      "description": "Netto 10 dagar",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 10,
+      "active": true
+    },
+    {
+      "item_id": "SE-PAY-N20",
+      "code": "NETTO20",
+      "description": "Netto 20 dagar",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 20,
+      "active": true
+    },
+    {
+      "item_id": "SE-PAY-N30",
+      "code": "NETTO30",
+      "description": "Netto 30 dagar",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 30,
+      "active": true
+    },
+    {
+      "item_id": "SE-PAY-LM30",
+      "code": "LM30",
+      "description": "Löpande månad plus 30 dagar",
+      "baseline_rule": "END_OF_MONTH",
+      "net_days": 30,
+      "active": true
+    }
+  ]
+}

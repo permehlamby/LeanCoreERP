@@ -55,8 +55,12 @@ public sealed partial class CountryPackageApplier(NpgsqlDataSource source)
         if ((string)manifest["country_code"]! != company.Country)
             throw new ProvisioningException("PACKAGE.COUNTRY_MISMATCH", $"The package {packageCode} is for {manifest["country_code"]}, the company is in {company.Country}");
         if (inputs.VatProfile is < 1 or > 4) throw new ProvisioningException("PACKAGE.INPUT_INVALID", "vat_profile is 1 to 4");
-        if (inputs.FilingFrequency is not ("MONTHLY" or "QUARTERLY" or "HALF_YEARLY"))
-            throw new ProvisioningException("PACKAGE.INPUT_INVALID", "filing_frequency is MONTHLY, QUARTERLY or HALF_YEARLY");
+        if (inputs.FilingFrequency is not ("MONTHLY" or "QUARTERLY" or "HALF_YEARLY" or "YEARLY"))
+            throw new ProvisioningException("PACKAGE.INPUT_INVALID", "filing_frequency is MONTHLY, QUARTERLY, HALF_YEARLY or YEARLY");
+        // the frequencies that the package allows (package.json, inputs): DK has no yearly return, SE has no half-yearly one
+        if (((JsonArray?)((JsonArray?)manifest["inputs"])?.Select(i => (JsonObject)i!).FirstOrDefault(i => (string?)i["name"] == "filing_frequency")?["allowed"])
+                is { } allowedFrequencies && !allowedFrequencies.Any(a => (string?)a == inputs.FilingFrequency))
+            throw new ProvisioningException("PACKAGE.INPUT_INVALID", $"filing_frequency {inputs.FilingFrequency} is not allowed by {packageCode}: " + string.Join(", ", allowedFrequencies.Select(a => (string?)a)));
         if (string.IsNullOrWhiteSpace(inputs.VatId)) throw new ProvisioningException("PACKAGE.INPUT_INVALID", "vat_id is required");
         string purpose = (string?)await ScalarAsync(tenantId, "select purpose from platform.tenant where tenant_id = @t", ct)
                          ?? throw new ProvisioningException("TENANT.NOT_FOUND", "No such tenant");

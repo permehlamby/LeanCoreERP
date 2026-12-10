@@ -1,0 +1,166 @@
+{
+  "format_version": "1.0",
+  "package_code": "SE",
+  "package_version": "0.1.0",
+  "kind": "COUNTRY",
+  "country_code": "SE",
+  "state": "DRAFT",
+  "requires": [
+    {
+      "package_code": "STD_SAFT_OECD",
+      "range": "^1",
+      "status": "DRAFT_WRITTEN"
+    },
+    {
+      "package_code": "STD_EN16931",
+      "range": "^1",
+      "status": "DRAFT_WRITTEN"
+    },
+    {
+      "package_code": "EU_VAT",
+      "range": "^1",
+      "status": "DRAFT_WRITTEN",
+      "provides_to_se": [
+        "tcl_goods",
+        "tcl_services"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "authority": "BAS-kontogruppen (BAS kontoplan), Skatteverket (momsdeklaration SKV 4700), Bokföringslag (1999:1078), Mervärdesskattelag (2023:200)",
+      "file": null,
+      "used_for": [
+        "core/gl_account.json",
+        "core/tax_code.json",
+        "core/tax_return_box.json",
+        "core/retention_rule.json"
+      ],
+      "note": "Named as the authorities of the content. None of them was read in this build: the content was authored from knowledge and is UNVERIFIED throughout"
+    }
+  ],
+  "law_effective_from": "2000-01-01",
+  "owner": "SE country owner (to be named)",
+  "legal_reviewer": "to be named",
+  "scope": "Same scope as the DK package 0.5.0: finance core and VAT. An authored subset of the BAS chart (not the complete chart), the system accounts as suffixed BAS accounts, 33 VAT codes mapped to the rutor of the Swedish VAT return (sales, domestic purchases with full, partial, capped and no deduction, reverse charge for EU, non-EU, domestic and import, triangulation) with the determination rules of the scenarios and a fördelningsnyckel for mixed activities (ADR-201 to ADR-206), number series for all document types, retention (7 years, calendar year of the fiscal year end), payment terms, account roles, account determination for orders and stock, the e-invoice rule set, and as app content the chart structure, the return layout, the Swedish payment identifiers (Bankgiro, Plusgiro, OCR reference, Autogiro) with check algorithms. Not in 0.1.0: the cash method (kontantmetoden), uttag, margin schemes, rent with voluntary liability, OSS and IOSS, the Peppol payment rules and the pain.001 profile of Sweden, SIE export, invoice texts (see CHANGELOG.md)",
+  "scope_map": {
+    "tenant": [
+      "tax_return_box"
+    ],
+    "company": [
+      "company_vat_registration",
+      "company_setting_version",
+      "gl_account",
+      "account_role_assignment",
+      "account_determination",
+      "tax_code",
+      "tax_determination_rule",
+      "vat_deduction_key",
+      "vat_deduction_rate",
+      "number_series",
+      "number_series_assignment",
+      "retention_rule",
+      "payment_terms"
+    ]
+  },
+  "inputs": [
+    {
+      "name": "vat_id",
+      "type": "text",
+      "required": true,
+      "note": "Swedish VAT id of the company: SE, the ten digit organisation number and 01"
+    },
+    {
+      "name": "filing_frequency",
+      "type": "code",
+      "allowed": [
+        "MONTHLY",
+        "QUARTERLY",
+        "YEARLY"
+      ],
+      "required": true,
+      "note": "Depends on turnover (UNVERIFIED, advice is app content, not computed by the core). The apply refuses a value outside this list"
+    },
+    {
+      "name": "ec_list_frequency",
+      "type": "code",
+      "allowed": [
+        "MONTHLY",
+        "QUARTERLY",
+        null
+      ],
+      "default": null,
+      "note": "Periodic summary (periodisk sammanställning). One value per registration: a company that sells goods and services to the EU chooses MONTHLY (18, T6)"
+    },
+    {
+      "name": "correction_method",
+      "type": "code",
+      "allowed": [
+        "ADJUST_NEXT",
+        "SUPPLEMENTARY",
+        "REPLACEMENT"
+      ],
+      "default": "REPLACEMENT",
+      "note": "Country default not verified"
+    },
+    {
+      "name": "vat_profile",
+      "type": "code",
+      "allowed": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "required": true,
+      "note": "Business type, as in the DK package: 1 trade in Sweden only, 2 Sweden with mixed taxable and exempt activities, 3 also foreign trade, 4 mixed with foreign trade. Selects the tax codes whose `profiles` contain the value"
+    },
+    {
+      "name": "pro_rata_rate_pct",
+      "type": "rate",
+      "required": false,
+      "note": "Initial provisional rate of the key PRO_RATA in percent (fördelningsnyckel). Needed for profiles 2 and 4. The core never computes it"
+    },
+    {
+      "name": "first_fiscal_year_start",
+      "type": "date",
+      "required": true,
+      "note": "start_date of the first opened fiscal year, used as effective_from of series assignments (04, 5.2)"
+    },
+    {
+      "name": "local_currency",
+      "type": "code",
+      "default": "SEK"
+    }
+  ],
+  "content": {
+    "core": [
+      "core/company_vat_registration.json",
+      "core/company_setting_version.json",
+      "core/gl_account.json",
+      "core/account_role_assignment.json",
+      "core/account_determination.json",
+      "core/tax_return_box.json",
+      "core/tax_code.json",
+      "core/tax_determination_rule.json",
+      "core/vat_deduction_key.json",
+      "core/vat_deduction_rate.json",
+      "core/number_series.json",
+      "core/retention_rule.json",
+      "core/payment_terms.json"
+    ],
+    "policy": "policy.json",
+    "app": "app/app-content.json",
+    "verification": "verification.json"
+  },
+  "findings_for_core": [
+    {
+      "ref": "F-SE-2",
+      "text": "apply-vat accepted MONTHLY, QUARTERLY and HALF_YEARLY only, though the core supports YEARLY (08, 4.2) and Sweden has a yearly return. FIXED with this package: YEARLY is accepted, and the apply refuses a frequency that package.json does not allow (so SE has no half-yearly return and DK no yearly one)"
+    },
+    {
+      "ref": "F-SE-3",
+      "text": "The Swedish cash method needs the tax-point event of ADR-199 with a forced point at year end (18, T2). Not built. The package declares it unsupported (policy TAX_POINT_RULE)"
+    }
+  ]
+}

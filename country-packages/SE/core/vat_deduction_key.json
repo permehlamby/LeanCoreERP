@@ -1,0 +1,8 @@
+{
+  "resource": "vat-deduction-keys",
+  "scope": "COMPANY",
+  "note": "One key, used by the codes IP25, IP12 and IP06 (partial deduction for mixed activities: a share of the VAT on common costs). The package creates the key, never a rate: the rate is company input (pro_rata_rate_pct) or vat-deduction-rates:create-version later. The core never computes a rate (19, A1). The DK keys ESTIMATE, SECTOR and AREA are not created: a company that needs further keys adds them itself",
+  "objects": [
+    {"item_id":"SE-DKEY-PRO_RATA","ref":"key_pro_rata","registration":"$registration","key_code":"PRO_RATA","kind":"PRO_RATA","description":"Fördelningsnyckel för gemensamma kostnader vid blandad verksamhet (delvis avdragsrätt)","active":true}
+  ]
+}

@@ -1,0 +1,111 @@
+{
+  "note": "Class C content (18, 4.5): the core never reads it. Catalogue of the Swedish payment identifiers the treasury and invoicing apps (22) need to know. NO source document was read in this build: every fact is the author's knowledge, basis NOT_READ, state UNVERIFIED. This is a thinner artefact than the Danish one (which names the guide behind each fact). To do before RELEASED: read the Bankgirot and Plusgirot rules and one bank's guide, then give each fact a source",
+  "schemes": [
+    {
+      "code": "SE_BANKGIRO",
+      "name": "Bankgiro",
+      "direction": "IN and OUT",
+      "identifiers": [
+        {
+          "name": "bankgiro_number",
+          "length": "7 or 8",
+          "rule": "SE_BANKGIRO_NUMBER",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "the company's bankgiro number",
+          "core": "company_bank_account.account_identifier with account_scheme SE_BANKGIRO (07, 9.5, ADR-223)",
+          "state": "MAPPED"
+        }
+      ],
+      "facts": [
+        {
+          "text": "The common domestic scheme for supplier payments in Sweden. An invoice names the bankgiro number of the payee and an OCR reference or a message",
+          "basis": "NOT_READ"
+        }
+      ]
+    },
+    {
+      "code": "SE_PLUSGIRO",
+      "name": "Plusgiro",
+      "direction": "IN and OUT",
+      "identifiers": [
+        {
+          "name": "plusgiro_number",
+          "length": "2 to 8",
+          "rule": "SE_PLUSGIRO_NUMBER",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "the company's plusgiro number",
+          "core": "company_bank_account.account_identifier with account_scheme SE_PLUSGIRO",
+          "state": "MAPPED"
+        }
+      ],
+      "facts": []
+    },
+    {
+      "code": "SE_OCR",
+      "name": "OCR reference (betalningsreferens)",
+      "direction": "IN",
+      "identifiers": [
+        {
+          "name": "ocr_reference",
+          "length": "2 to 25",
+          "rule": "SE_LUHN_MOD10 and SE_OCR_LENGTH_DIGIT",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "the OCR reference on the invoice",
+          "core": "journal_line_open_item.payment_reference of the AR open item (100 characters, free text)",
+          "state": "MAPPED, set by the app after the post as for the Danish payment id (22, 4.2)"
+        }
+      ],
+      "facts": [
+        {
+          "text": "The reference is often built from the invoice number or the customer number and gets a check digit, which allows automatic matching of the incoming payment",
+          "basis": "NOT_READ"
+        }
+      ]
+    },
+    {
+      "code": "SE_AUTOGIRO",
+      "name": "Autogiro (direct debit via Bankgirot)",
+      "direction": "IN",
+      "identifiers": [],
+      "core_home": [],
+      "facts": [
+        {
+          "text": "Not described: the agreement, the mandate and the collection file layout were not read. Treat as a collection app artefact (22, 5)",
+          "basis": "NOT_READ"
+        }
+      ]
+    },
+    {
+      "code": "SE_SEPA_CT",
+      "name": "SEPA credit transfer (IBAN)",
+      "direction": "OUT and IN",
+      "identifiers": [
+        {
+          "name": "iban",
+          "rule": "SE_IBAN",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "IBAN",
+          "core": "company_bank_account.iban with account_scheme IBAN",
+          "state": "MAPPED"
+        }
+      ],
+      "facts": []
+    }
+  ]
+}

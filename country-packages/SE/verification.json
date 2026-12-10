@@ -1,0 +1,170 @@
+{
+  "package_code": "SE",
+  "package_version": "0.1.0",
+  "format_note": "A record covers item_ids or item_prefixes (all items whose id starts with the prefix) that share one source (refinement of 18, section 6). No item is VERIFIED and no source was read in this build: everything is authored from knowledge. State of the package is therefore DRAFT: the gate of 18, section 6 blocks PRODUCTION apply",
+  "records": [
+    {
+      "item_prefixes": [
+        "SE-ACC-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "BAS kontoplan (BAS-kontogruppen), version not recorded",
+      "note": "Authored subset, written from knowledge, NOT extracted from the official file (the DK package is). Numbers and names are to be reconciled with the current BAS file by the reviewer, and the subset is not complete. Where an account number is in doubt the reviewer decides: the suspects are 2617, 2647, 4415, 4425, 4515 to 4547, 4600, 4960 and the group names. account_type, account_group, open_item_mode, tax_code_rule and revalue_flag are package choices without legal claim. Fifteen suffixed accounts are system accounts (horizontal dimensions). 2010, 2013 and 2017 are inactive (sole proprietor)"
+    },
+    {
+      "item_ids": [
+        "SE-ROL-0001",
+        "SE-ROL-0002",
+        "SE-ROL-0003",
+        "SE-ROL-0004",
+        "SE-ROL-0005",
+        "SE-ROL-0006",
+        "SE-ROL-0007",
+        "SE-ROL-0008",
+        "SE-ROL-0009"
+      ],
+      "status": "UNVERIFIED",
+      "note": "Platform roles mapped to BAS accounts. 2091 for RETAINED_EARNINGS, 2098 for HISTORY_RESULT, 2650 for VAT_SETTLEMENT and the netting of realised FX on one account are package choices to confirm with the first Swedish client"
+    },
+    {
+      "item_ids": [
+        "SE-PAY-CASH",
+        "SE-PAY-N10",
+        "SE-PAY-N20",
+        "SE-PAY-N30",
+        "SE-PAY-LM30",
+        "SE-RET-READ"
+      ],
+      "status": "NOT_APPLICABLE",
+      "note": "Commercial conventions and a platform default, no legal claim"
+    },
+    {
+      "item_ids": [
+        "SE-SET-0001"
+      ],
+      "status": "UNVERIFIED",
+      "note": "tax_rounding_mode PER_DOCUMENT: whether Swedish rules prescribe per document or per line is not checked. Tolerances are design defaults"
+    },
+    {
+      "item_ids": [
+        "SE-REG-0001"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Skatteverket on VAT periods (secondary: monthly, quarterly or yearly by turnover), not read in this build",
+      "note": "Allowed frequencies and scheme"
+    },
+    {
+      "item_ids": [
+        "SE-BOX-05",
+        "SE-BOX-10",
+        "SE-BOX-11",
+        "SE-BOX-12",
+        "SE-BOX-20",
+        "SE-BOX-21",
+        "SE-BOX-22",
+        "SE-BOX-23",
+        "SE-BOX-24",
+        "SE-BOX-30",
+        "SE-BOX-31",
+        "SE-BOX-32",
+        "SE-BOX-35",
+        "SE-BOX-36",
+        "SE-BOX-37",
+        "SE-BOX-38",
+        "SE-BOX-39",
+        "SE-BOX-40",
+        "SE-BOX-41",
+        "SE-BOX-42",
+        "SE-BOX-48",
+        "SE-BOX-50",
+        "SE-BOX-60",
+        "SE-BOX-61",
+        "SE-BOX-62"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Skatteverket, momsdeklaration SKV 4700 (rutor), not read in this build",
+      "note": "Rutor and names written from knowledge. Reconcile with the current form, in particular 37 and 38 (trepartshandel), 41 and 42, and the import rutor 50 and 60 to 62"
+    },
+    {
+      "item_prefixes": [
+        "SE-TAX-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Mervärdesskattelag (2023:200) and Skatteverket guidance, not read in this build",
+      "note": "Codes are package choices. Rates 25, 12 and 6 per cent. The special rules need checking: 50 per cent deduction on leasing of passenger cars (IL50), the cap on representation (IR12, IR25, the amount comes with the line), reverse charge in Sweden (IOS-V25, IOS-T25), import VAT in the return (IMP codes). EN 16931 categories and VATEX codes are placeholders where a note says so"
+    },
+    {
+      "item_prefixes": [
+        "SE-DKEY-",
+        "SE-DRATE-"
+      ],
+      "status": "NOT_APPLICABLE",
+      "note": "Platform mechanism (07, 8.6). The package ships the key and no rate. The rate is company input and carries its own basis note"
+    },
+    {
+      "item_prefixes": [
+        "SE-RUL-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Place-of-supply and reverse-charge rules of the Swedish VAT Act (not checked)",
+      "note": "Permitted alternatives follow the scenario groups of the codes. The default of every purchase scenario is the full-deduction code, also for business types 2 and 4 (as F-DK-15)"
+    },
+    {
+      "item_prefixes": [
+        "SE-NUM-",
+        "SE-NAS-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "EU VAT Directive invoice numbering and the Swedish invoice requirements (not checked)",
+      "note": "Sequential unique numbering as the legal requirement, gapless as the stricter platform choice"
+    },
+    {
+      "item_prefixes": [
+        "SE-RET-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Bokföringslag (1999:1078), 7 kap. (7 years from the end of the calendar year of the fiscal year end per a secondary source)",
+      "note": "The start event CALENDAR_YEAR_END_OF_FISCAL_YEAR is the reading of ADR-198 for Sweden. The paragraph and the record classes covered are not confirmed"
+    },
+    {
+      "item_prefixes": [
+        "SE-DET-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Package choice, no source",
+      "note": "Accounts of the roles of account determination. Seven system accounts are suffixed BAS accounts, a package choice without legal claim, to be confirmed with the first Swedish client and the legal reviewer"
+    },
+    {
+      "item_prefixes": [
+        "SE-POL-"
+      ],
+      "status": "UNVERIFIED",
+      "note": "No tested Swedish requirement for DATE_ORDER or clearing in the legal series was found. The cash method is not supported (ADR-199)"
+    },
+    {
+      "artefacts": [
+        "se-bas-chart-structure"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "BAS kontoplan, not read in this build",
+      "note": "Group names from knowledge"
+    },
+    {
+      "artefacts": [
+        "se-vat-return-layout"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Skatteverket SKV 4700, not read in this build",
+      "note": "Labels and the formula of ruta 49 from knowledge"
+    },
+    {
+      "artefacts": [
+        "se-payment-schemes",
+        "se-reference-algorithms"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "NOT_READ: Bankgirot and Plusgirot rules, bank guides",
+      "note": "Rules from the author's knowledge. Vectors computed by the build from the rules as written, which checks the arithmetic of the rule and not the rule. The IBAN example passes modulus 97"
+    }
+  ]
+}

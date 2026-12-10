@@ -280,7 +280,11 @@ Findings in one line: the model holds for all three countries with **one enum ex
 | Q12 | DK account choices (RETAINED_EARNINGS 6940, realised FX netted on 3610-1, rounding on suffix accounts of 2720) | **Approved** |
 | Q13 | Where the standard-chart number rule is enforced (F-DK-12) | **Outside the core** (ADR-202) |
 
-Written 2026-10-14 as DRAFT: `EU_VAT` 1.0.0, `STD_EN16931` 1.0.0 and `STD_SAFT_OECD` 1.0.0 (country-packages/). Their findings: G1 and G2 (no company address and contact, ADR-207 PROPOSED), the EN 16931 edition decision (the 2026 edition is not backward compatible), G7 (should the e-invoice completeness check read the package). Open: (a) named legal reviewer for DK, (b) design of partial deduction (ADR-201), (c) before the DE and SE packages start: country owners and the gap analysis of the national files, (d) NO as a later test round, (e) the sign convention of `tax_code_version_box.sign` (the package convention is proposed for 08, 6.4 and 07, 8.3 unless you object).
+Written 2026-10-14 as DRAFT: `EU_VAT` 1.0.0, `STD_EN16931` 1.0.0 and `STD_SAFT_OECD` 1.0.0 (country-packages/). Their findings: G1 and G2 (no company address and contact, ADR-207 PROPOSED), the EN 16931 edition decision (the 2026 edition is not backward compatible), G7 (should the e-invoice completeness check read the package).
+
+**SE 0.1.0 written 2026-12-09 (DRAFT, F-IMPL-164)** with the scope of DK 0.5.0: BAS subset, 33 VAT codes, rules, series, retention (the first use of CALENDAR_YEAR_END_OF_FISCAL_YEAR, ADR-198), roles, determination and payment identifiers. Unlike DK it was authored from knowledge, with no source file and no source document read, so every item is UNVERIFIED and the chart is a subset. Findings: F-SE-2 (the apply accepted no YEARLY return, now allowed, and a package restricts the frequencies it allows), F-SE-3 (the cash method stays unsupported, ADR-199), F-SE-5 (suffixed system accounts, to confirm with a Swedish client). Country owner and legal reviewer for SE are still to be named (row Q3). Details in country-packages/SE/CHANGELOG.md.
+
+Open: (a) named legal reviewer for DK, (b) design of partial deduction (ADR-201), (c) before the DE and SE packages start: country owners and the gap analysis of the national files, (d) NO as a later test round, (e) the sign convention of `tax_code_version_box.sign` (the package convention is proposed for 08, 6.4 and 07, 8.3 unless you object).
 
 ## 12. ADRs raised by this spec (ACCEPTED 2026-10-14, full text in 01-adr-log)
 

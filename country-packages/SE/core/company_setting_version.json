@@ -1,0 +1,16 @@
+{
+  "resource": "company-settings",
+  "objects": [
+    {
+      "item_id": "SE-SET-0001",
+      "ref": "set_initial",
+      "tax_rounding_mode": "PER_DOCUMENT",
+      "tax_amount_tolerance": "0.05",
+      "rate_override_tolerance_pct": "1.0000",
+      "soft_close_requires_reason": false,
+      "effective_from": "APPLY_TIME",
+      "einvoice_rule_set": "EN16931_2017_A1",
+      "note": "Defaults of the platform. tax_rounding_mode is a Swedish rule candidate (UNVERIFIED). Tolerances are design defaults, not law. einvoice_rule_set turns on the completeness check of the e-invoice data set; its term list is a first reading that is not verified against the standard (12, 10), so a gap it reports is a hint. Applied by apply-core: the e-invoice rule set only"
+    }
+  ]
+}

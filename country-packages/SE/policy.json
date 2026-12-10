@@ -1,0 +1,25 @@
+{
+  "policy": [
+    {
+      "item_id": "SE-POL-0001",
+      "policy_key": "NUMBERING_ORDER",
+      "value": "POSTING_ORDER",
+      "valid_from": "2000-01-01",
+      "note": "Default. DATE_ORDER is not built (ADR-194). No Swedish requirement for it found, UNVERIFIED"
+    },
+    {
+      "item_id": "SE-POL-0002",
+      "policy_key": "CLEARING_IN_LEGAL_SERIES",
+      "value": "NO",
+      "valid_from": "2000-01-01",
+      "note": "Default. YES is not built (ADR-194). UNVERIFIED"
+    },
+    {
+      "item_id": "SE-POL-0003",
+      "policy_key": "TAX_POINT_RULE",
+      "value": "DELIVERY_DATE",
+      "valid_from": "2000-01-01",
+      "note": "Default of 11, Q4. The Swedish cash method (kontantmetoden, VAT at payment, with unpaid items brought to account at year end) needs PAYMENT_DATE, which is unavailable until ADR-199 is decided: a Swedish company on the cash method is NOT supported by this package (18, Q2). Swedish tax point UNVERIFIED"
+    }
+  ]
+}

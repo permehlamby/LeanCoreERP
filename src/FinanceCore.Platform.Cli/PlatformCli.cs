@@ -32,8 +32,8 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
           package verify  --archive <DK-0.4.1.tar> --trust <trust-set.json> [--purpose PRODUCTION|REHEARSAL|TEST]
           package apply-core --tenant <code> --company <code> --dir <country-packages> --package <DK> --first-fiscal-year-start <yyyy-mm-dd>
           package apply-vat --tenant <code> --company <code> (--dir <country-packages> | --archive-dir <directory> --trust <trust-set.json>) --package <DK> --vat-id <DK12345678>
-                          --filing-frequency <MONTHLY|QUARTERLY|HALF_YEARLY> --vat-profile <1-4> --first-fiscal-year-start <yyyy-MM-dd>
-                          [--currency <DKK>] [--ec-list-frequency <MONTHLY|QUARTERLY>] [--correction-method <ADJUST_NEXT|SUPPLEMENTARY|REPLACEMENT>]
+                          --filing-frequency <MONTHLY|QUARTERLY|HALF_YEARLY|YEARLY> --vat-profile <1-4> --first-fiscal-year-start <yyyy-MM-dd>
+                          [--currency <DKK|SEK>] [--ec-list-frequency <MONTHLY|QUARTERLY>] [--correction-method <ADJUST_NEXT|SUPPLEMENTARY|REPLACEMENT>]
                           [--include-special-codes] [--pro-rata-rate <pct>] [--estimate-rate <pct>] [--sector-rate <pct>] [--area-rate <pct>]
           anchors run     --tenant <code> --tsa-url <https://...> [--tsa-id <id>] [--day <yyyy-MM-dd>]
           anonymisation run --tenant <code> [--day <yyyy-MM-dd>]
@@ -201,9 +201,11 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
     {
         CountryPackageApplier packages = applier ?? throw new UsageException("this command needs a database");
         decimal? Pct(string name) => o.TryGetValue(name, out var v) ? decimal.TryParse(v, NumberStyles.Number, CultureInfo.InvariantCulture, out var d) ? d : throw new UsageException($"--{name} is a number") : null;
+        // the return currency: --currency, else the default of the package (package.json, inputs local_currency), which only a directory can give
+        string currency = o.TryGetValue("currency", out var cur) ? cur : PackageInputDefault(o, "local_currency") ?? throw new UsageException("--currency is required (the package is read from an archive, which has no default here)");
         var inputs = new PackageInputs(Req(o, "vat-id"), Req(o, "filing-frequency").ToUpperInvariant(), o.TryGetValue("ec-list-frequency", out var ec) ? ec.ToUpperInvariant() : null,
             Opt(o, "correction-method", "ADJUST_NEXT").ToUpperInvariant(), int.TryParse(Req(o, "vat-profile"), NumberStyles.None, CultureInfo.InvariantCulture, out int profile) ? profile : throw new UsageException("--vat-profile is 1 to 4"),
-            flags.Contains("include-special-codes"), ParseDate(Req(o, "first-fiscal-year-start"), "first-fiscal-year-start"), Opt(o, "currency", "DKK").ToUpperInvariant(),
+            flags.Contains("include-special-codes"), ParseDate(Req(o, "first-fiscal-year-start"), "first-fiscal-year-start"), currency.ToUpperInvariant(),
             Pct("pro-rata-rate"), Pct("estimate-rate"), Pct("sector-rate"), Pct("area-rate"));
         Guid tenantId = await provisioner.RequireTenantAsync(Req(o, "tenant"), ct);
         CompanyInfo company = await provisioner.RequireCompanyAsync(tenantId, Req(o, "company"), ct);
@@ -217,6 +219,19 @@ public sealed class PlatformCli(PlatformProvisioner provisioner, TextWriter outp
         return 0;
     }
 
+
+    /// <summary>The default of an input of the package in --dir (package.json), or null when there is no directory or the input has no default.</summary>
+    private static string? PackageInputDefault(Dictionary<string, string> o, string input)
+    {
+        if (!o.TryGetValue("dir", out string? dir) || !o.TryGetValue("package", out string? package)) return null;
+        string file = Path.Combine(dir, package, "package.json");
+        if (!File.Exists(file)) return null;
+        using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+        if (!manifest.RootElement.TryGetProperty("inputs", out var inputs)) return null;
+        foreach (var i in inputs.EnumerateArray())
+            if (i.TryGetProperty("name", out var name) && name.GetString() == input && i.TryGetProperty("default", out var value)) return value.GetString();
+        return null;
+    }
 
     private int PackageKeygen(Dictionary<string, string> o)
     {

@@ -1,0 +1,133 @@
+{
+  "note": "Class C content. Check algorithms and structure rules for the Swedish payment identifiers, with test vectors. NO source document was read in this build: the rules are written from the author's knowledge and every vector is COMPUTED by the build from the rule as stated here, so a vector proves the code of the rule, not that the rule is the scheme's rule. Every rule is UNVERIFIED until it is checked against the Bankgirot and Plusgirot documents",
+  "algorithms": [
+    {
+      "code": "SE_LUHN_MOD10",
+      "applies_to": [
+        "SE_BANKGIRO",
+        "SE_PLUSGIRO",
+        "SE_OCR"
+      ],
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "Modulus 10 (Luhn). Multiply the data digits from the right by 2, 1, 2, 1 and so on. Where a product is 10 or more, add its two digits. Add all results. The check digit is (10 minus the sum modulo 10) modulo 10, appended as the last digit",
+      "test_vectors": [
+        {
+          "data": "1234567",
+          "check": "4",
+          "full": "12345674",
+          "state": "COMPUTED"
+        },
+        {
+          "data": "0000001",
+          "check": "8",
+          "full": "00000018",
+          "state": "COMPUTED"
+        },
+        {
+          "data": "9999999",
+          "check": "7",
+          "full": "99999997",
+          "state": "COMPUTED"
+        },
+        {
+          "data": "12345678901",
+          "check": "5",
+          "full": "123456789015",
+          "state": "COMPUTED"
+        }
+      ]
+    },
+    {
+      "code": "SE_OCR_LENGTH_DIGIT",
+      "applies_to": [
+        "SE_OCR"
+      ],
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "An OCR reference is digits only (2 to 25 digits in the author's knowledge). The check digit is the last digit (Luhn above). A reference with a length check has a length digit as the second last digit: the total number of digits of the reference including the length digit and the check digit, modulo 10. The check digit is calculated over the data digits and the length digit",
+      "test_vectors": [
+        {
+          "data": "123456",
+          "full": "12345682",
+          "length_digit": "8",
+          "total_digits": 8,
+          "state": "COMPUTED"
+        },
+        {
+          "data": "12345678",
+          "full": "1234567806",
+          "length_digit": "0",
+          "total_digits": 10,
+          "state": "COMPUTED"
+        },
+        {
+          "data": "1234567890",
+          "full": "123456789023",
+          "length_digit": "2",
+          "total_digits": 12,
+          "state": "COMPUTED"
+        }
+      ]
+    },
+    {
+      "code": "SE_BANKGIRO_NUMBER",
+      "applies_to": [
+        "SE_BANKGIRO"
+      ],
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "7 or 8 digits, written XXX-XXXX or XXXX-XXXX. The last digit is the Luhn check digit of the preceding digits",
+      "test_vectors": [
+        {
+          "data": "123456",
+          "check": "6",
+          "full": "1234566",
+          "state": "COMPUTED",
+          "written": "123-4560"
+        },
+        {
+          "data": "1234567",
+          "check": "4",
+          "full": "12345674",
+          "state": "COMPUTED",
+          "written": "1234-5674"
+        }
+      ]
+    },
+    {
+      "code": "SE_PLUSGIRO_NUMBER",
+      "applies_to": [
+        "SE_PLUSGIRO"
+      ],
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "2 to 8 digits, written with a hyphen before the last digit. The last digit is the Luhn check digit of the preceding digits",
+      "test_vectors": [
+        {
+          "data": "12345",
+          "check": "5",
+          "full": "123455",
+          "state": "COMPUTED",
+          "written": "12345-3"
+        }
+      ]
+    }
+  ],
+  "account_structure": [
+    {
+      "code": "SE_IBAN",
+      "basis": "NOT_READ",
+      "state": "ASSUMED_FROM_REGISTRY_EXAMPLE",
+      "rule": "24 characters: SE, two check digits, then 20 digits (a three digit bank identifier and a 17 digit account number). The check digits follow ISO 13616 modulo 97. Conversion from the clearing number and account number of a Swedish bank to the IBAN is bank specific and is NOT in this package",
+      "test_vectors": [
+        {
+          "iban": "SE4550000000058398257466",
+          "mod97": 1,
+          "state": "COMPUTED",
+          "note": "The example IBAN as the author remembers it from the IBAN registry. The modulus 97 check passes, which shows that the example is internally consistent"
+        }
+      ]
+    }
+  ]
+}

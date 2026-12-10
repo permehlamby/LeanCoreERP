@@ -1,0 +1,32 @@
+{
+  "resource": "tax-return-boxes",
+  "scope": "TENANT",
+  "note": "Symbolic box codes SE_Rnn for the STANDARD return, one per ruta (field) of the Swedish VAT return (momsdeklaration, SKV 4700) that the codes of this package use. The numbers and names are written from knowledge of the form and must be reconciled with the current form before RELEASED. Not in 0.1.0: ruta 06 (uttag), 07 (vinstmarginalbeskattning), 08 (hyresinkomster vid frivillig skattskyldighet) and the derived ruta 49 (moms att betala eller få tillbaka, a calculated field in app/filing/se-vat-return-layout.json). EC_LIST has no boxes: its rows are per partner, country and category (08, 6.4). The OSS return is not in 0.1.0",
+  "objects": [
+    {"item_id":"SE-BOX-05","country_code":"SE","return_type":"STANDARD","box_code":"SE_R05","name":"Ruta 05: Momspliktig försäljning som inte ingår i ruta 06, 07 eller 08","box_group":"BASE_SALES"},
+    {"item_id":"SE-BOX-10","country_code":"SE","return_type":"STANDARD","box_code":"SE_R10","name":"Ruta 10: Utgående moms 25 %","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-11","country_code":"SE","return_type":"STANDARD","box_code":"SE_R11","name":"Ruta 11: Utgående moms 12 %","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-12","country_code":"SE","return_type":"STANDARD","box_code":"SE_R12","name":"Ruta 12: Utgående moms 6 %","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-20","country_code":"SE","return_type":"STANDARD","box_code":"SE_R20","name":"Ruta 20: Inköp av varor från ett annat EU-land","box_group":"BASE_PURCHASE"},
+    {"item_id":"SE-BOX-21","country_code":"SE","return_type":"STANDARD","box_code":"SE_R21","name":"Ruta 21: Inköp av tjänster från ett annat EU-land enligt huvudregeln","box_group":"BASE_PURCHASE"},
+    {"item_id":"SE-BOX-22","country_code":"SE","return_type":"STANDARD","box_code":"SE_R22","name":"Ruta 22: Inköp av tjänster från ett land utanför EU","box_group":"BASE_PURCHASE"},
+    {"item_id":"SE-BOX-23","country_code":"SE","return_type":"STANDARD","box_code":"SE_R23","name":"Ruta 23: Inköp av varor i Sverige som köparen är skattskyldig för","box_group":"BASE_PURCHASE"},
+    {"item_id":"SE-BOX-24","country_code":"SE","return_type":"STANDARD","box_code":"SE_R24","name":"Ruta 24: Övriga inköp av tjänster","box_group":"BASE_PURCHASE"},
+    {"item_id":"SE-BOX-30","country_code":"SE","return_type":"STANDARD","box_code":"SE_R30","name":"Ruta 30: Utgående moms 25 % på inköp i ruta 20-24","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-31","country_code":"SE","return_type":"STANDARD","box_code":"SE_R31","name":"Ruta 31: Utgående moms 12 % på inköp i ruta 20-24","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-32","country_code":"SE","return_type":"STANDARD","box_code":"SE_R32","name":"Ruta 32: Utgående moms 6 % på inköp i ruta 20-24","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-35","country_code":"SE","return_type":"STANDARD","box_code":"SE_R35","name":"Ruta 35: Försäljning av varor till ett annat EU-land","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-36","country_code":"SE","return_type":"STANDARD","box_code":"SE_R36","name":"Ruta 36: Försäljning av varor utanför EU","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-37","country_code":"SE","return_type":"STANDARD","box_code":"SE_R37","name":"Ruta 37: Mellanmans inköp av varor vid trepartshandel","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-38","country_code":"SE","return_type":"STANDARD","box_code":"SE_R38","name":"Ruta 38: Mellanmans försäljning av varor vid trepartshandel","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-39","country_code":"SE","return_type":"STANDARD","box_code":"SE_R39","name":"Ruta 39: Försäljning av tjänster till näringsidkare i annat EU-land enligt huvudregeln","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-40","country_code":"SE","return_type":"STANDARD","box_code":"SE_R40","name":"Ruta 40: Övrig försäljning av tjänster som omfattas av huvudregeln","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-41","country_code":"SE","return_type":"STANDARD","box_code":"SE_R41","name":"Ruta 41: Försäljning när köparen är skattskyldig i Sverige","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-42","country_code":"SE","return_type":"STANDARD","box_code":"SE_R42","name":"Ruta 42: Övrig försäljning m.m.","box_group":"BASE_EXEMPT"},
+    {"item_id":"SE-BOX-48","country_code":"SE","return_type":"STANDARD","box_code":"SE_R48","name":"Ruta 48: Ingående moms att dra av","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-50","country_code":"SE","return_type":"STANDARD","box_code":"SE_R50","name":"Ruta 50: Beskattningsunderlag vid import","box_group":"BASE_PURCHASE"},
+    {"item_id":"SE-BOX-60","country_code":"SE","return_type":"STANDARD","box_code":"SE_R60","name":"Ruta 60: Utgående moms 25 % vid import","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-61","country_code":"SE","return_type":"STANDARD","box_code":"SE_R61","name":"Ruta 61: Utgående moms 12 % vid import","box_group":"VAT_AMOUNT"},
+    {"item_id":"SE-BOX-62","country_code":"SE","return_type":"STANDARD","box_code":"SE_R62","name":"Ruta 62: Utgående moms 6 % vid import","box_group":"VAT_AMOUNT"}
+  ]
+}

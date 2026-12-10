@@ -1,0 +1,17 @@
+{
+  "resource": "retention-rules",
+  "note": "Seven years from the end of the calendar year in which the financial year ended (a secondary source, 18, 9, T3). That is CALENDAR_YEAR_END_OF_FISCAL_YEAR (ADR-198), different from the DK start event. The paragraph is not confirmed here. Snapshot rules are never shorter than the ledger rule (12, 4.1 consistency rule). READ_LOG is a platform design default, not law",
+  "defaults": {"country_code":"SE","retention_years":7,"start_event":"CALENDAR_YEAR_END_OF_FISCAL_YEAR","legal_basis":"Bokföringslag (1999:1078), 7 kap., arkivering av räkenskapsinformation. Paragraf ej bekräftad","effective_from":"APPLY_TIME"},
+  "objects": [
+    {"item_id":"SE-RET-LEDGER","record_class":"LEDGER"},
+    {"item_id":"SE-RET-VATRET","record_class":"VAT_RETURN"},
+    {"item_id":"SE-RET-STOCK","record_class":"STOCK"},
+    {"item_id":"SE-RET-ORDER","record_class":"ORDER"},
+    {"item_id":"SE-RET-FULFIL","record_class":"FULFILMENT"},
+    {"item_id":"SE-RET-INVISS","record_class":"INVOICE_ISSUE"},
+    {"item_id":"SE-RET-LSNAP","record_class":"LEGAL_SNAPSHOT"},
+    {"item_id":"SE-RET-ASNAP","record_class":"ADDRESS_SNAPSHOT"},
+    {"item_id":"SE-RET-AUDIT","record_class":"AUDIT_LOG"},
+    {"item_id":"SE-RET-READ","record_class":"READ_LOG","retention_years":1,"start_event":"RECORD_DATE","legal_basis":"Platform design default, not law"}
+  ]
+}

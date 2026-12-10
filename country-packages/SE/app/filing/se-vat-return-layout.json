@@ -1,0 +1,236 @@
+{
+  "return_type": "STANDARD",
+  "country_code": "SE",
+  "status": "DRAFT, UNVERIFIED",
+  "note": "App content. Labels are Swedish and map the symbolic box codes of core/tax_return_box.json to the rutor of the momsdeklaration (SKV 4700). The derived ruta 49 is computed by the app from the box totals of the core (08, 6.4). Rutor 06, 07 and 08 are not in 0.1.0. Reconcile with the current form and its help texts before RELEASED",
+  "sections": [
+    {
+      "code": "A",
+      "label_sv": "Momspliktig försäljning eller uttag exklusive moms",
+      "boxes": [
+        "SE_R05"
+      ]
+    },
+    {
+      "code": "B",
+      "label_sv": "Utgående moms på försäljning eller uttag i ruta 05-08",
+      "boxes": [
+        "SE_R10",
+        "SE_R11",
+        "SE_R12"
+      ]
+    },
+    {
+      "code": "C",
+      "label_sv": "Inköp med omvänd skattskyldighet m.m. exklusive moms",
+      "boxes": [
+        "SE_R20",
+        "SE_R21",
+        "SE_R22",
+        "SE_R23",
+        "SE_R24"
+      ]
+    },
+    {
+      "code": "D",
+      "label_sv": "Utgående moms på inköp i ruta 20-24",
+      "boxes": [
+        "SE_R30",
+        "SE_R31",
+        "SE_R32"
+      ]
+    },
+    {
+      "code": "E",
+      "label_sv": "Försäljning m.m. som är undantagen från moms",
+      "boxes": [
+        "SE_R35",
+        "SE_R36",
+        "SE_R37",
+        "SE_R38",
+        "SE_R39",
+        "SE_R40",
+        "SE_R41",
+        "SE_R42"
+      ]
+    },
+    {
+      "code": "F",
+      "label_sv": "Ingående moms",
+      "boxes": [
+        "SE_R48"
+      ]
+    },
+    {
+      "code": "G",
+      "label_sv": "Import",
+      "boxes": [
+        "SE_R50",
+        "SE_R60",
+        "SE_R61",
+        "SE_R62"
+      ]
+    }
+  ],
+  "boxes": [
+    {
+      "box_code": "SE_R05",
+      "ruta": "05",
+      "label_sv": "Momspliktig försäljning som inte ingår i ruta 06, 07 eller 08",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R10",
+      "ruta": "10",
+      "label_sv": "Utgående moms 25 %",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R11",
+      "ruta": "11",
+      "label_sv": "Utgående moms 12 %",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R12",
+      "ruta": "12",
+      "label_sv": "Utgående moms 6 %",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R20",
+      "ruta": "20",
+      "label_sv": "Inköp av varor från ett annat EU-land",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R21",
+      "ruta": "21",
+      "label_sv": "Inköp av tjänster från ett annat EU-land enligt huvudregeln",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R22",
+      "ruta": "22",
+      "label_sv": "Inköp av tjänster från ett land utanför EU",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R23",
+      "ruta": "23",
+      "label_sv": "Inköp av varor i Sverige som köparen är skattskyldig för",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R24",
+      "ruta": "24",
+      "label_sv": "Övriga inköp av tjänster",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R30",
+      "ruta": "30",
+      "label_sv": "Utgående moms 25 % på inköp i ruta 20-24",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R31",
+      "ruta": "31",
+      "label_sv": "Utgående moms 12 % på inköp i ruta 20-24",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R32",
+      "ruta": "32",
+      "label_sv": "Utgående moms 6 % på inköp i ruta 20-24",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R35",
+      "ruta": "35",
+      "label_sv": "Försäljning av varor till ett annat EU-land",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R36",
+      "ruta": "36",
+      "label_sv": "Försäljning av varor utanför EU",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R37",
+      "ruta": "37",
+      "label_sv": "Mellanmans inköp av varor vid trepartshandel",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R38",
+      "ruta": "38",
+      "label_sv": "Mellanmans försäljning av varor vid trepartshandel",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R39",
+      "ruta": "39",
+      "label_sv": "Försäljning av tjänster till näringsidkare i annat EU-land enligt huvudregeln",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R40",
+      "ruta": "40",
+      "label_sv": "Övrig försäljning av tjänster som omfattas av huvudregeln",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R41",
+      "ruta": "41",
+      "label_sv": "Försäljning när köparen är skattskyldig i Sverige",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R42",
+      "ruta": "42",
+      "label_sv": "Övrig försäljning m.m.",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R48",
+      "ruta": "48",
+      "label_sv": "Ingående moms att dra av",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R50",
+      "ruta": "50",
+      "label_sv": "Beskattningsunderlag vid import",
+      "field_kind": "BASE"
+    },
+    {
+      "box_code": "SE_R60",
+      "ruta": "60",
+      "label_sv": "Utgående moms 25 % vid import",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R61",
+      "ruta": "61",
+      "label_sv": "Utgående moms 12 % vid import",
+      "field_kind": "AMOUNT"
+    },
+    {
+      "box_code": "SE_R62",
+      "ruta": "62",
+      "label_sv": "Utgående moms 6 % vid import",
+      "field_kind": "AMOUNT"
+    }
+  ],
+  "derived": [
+    {
+      "code": "SE_R49",
+      "ruta": "49",
+      "label_sv": "Moms att betala eller få tillbaka",
+      "formula": "SE_R10 + SE_R11 + SE_R12 + SE_R30 + SE_R31 + SE_R32 + SE_R60 + SE_R61 + SE_R62 - SE_R48",
+      "note": "Positive: to pay. Negative: refund. The formula is the author's reading of the form (UNVERIFIED)"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "resource": "vat-deduction-rates",
+  "scope": "COMPANY",
+  "note": "Initial rate from the optional input pro_rata_rate_pct. A rate object is created only when the input is supplied. The rate is PROVISIONAL, valid from the first fiscal year start. A company that applies a profile with codes that name the key and supplies no rate gets the readiness warning of 07, 11.3 and TAX.DEDUCTION_RATE_NOT_FOUND on the first posting with such a code. Later rates and corrections are new versions (vat-deduction-rates:create-version), never edits",
+  "objects": [
+    {"item_id":"SE-DRATE-PRO_RATA","ref":"rate_pro_rata","key":"key_pro_rata","when_input":"pro_rata_rate_pct","rate_pct":"$input.pro_rata_rate_pct","valid_from":"$input.first_fiscal_year_start","rate_status":"PROVISIONAL","basis_note":"Initial provisional rate (company input)"}
+  ]
+}

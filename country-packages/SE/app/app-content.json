@@ -1,0 +1,82 @@
+{
+  "note": "Class C content. The core never reads these artefacts, it stores only the digests in the apply record (18, 4.5). Entries with status PLANNED have no file yet",
+  "artefacts": [
+    {
+      "app_role": "reporting",
+      "name": "se-bas-chart-structure",
+      "file": "reporting/se-bas-chart-structure.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null,
+      "note": "Classes and groups of BAS with the names the author knows"
+    },
+    {
+      "app_role": "filing",
+      "name": "se-vat-return-layout",
+      "file": "filing/se-vat-return-layout.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null
+    },
+    {
+      "app_role": "filing",
+      "name": "se-vat-period-advice",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Turnover limits for the filing frequency (monthly, quarterly, yearly). Advice only, the core never computes turnover. No source read"
+    },
+    {
+      "app_role": "saft-export",
+      "name": "se-sie-export",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Sweden does not require SAF-T in the sources of 18, T7. SIE (SIE 4) is the national exchange format: the mapping of the core data sets to SIE and of suffixed accounts to BAS numbers is an app artefact. Not started"
+    },
+    {
+      "app_role": "einvoice-syntax",
+      "name": "se-peppol-bis3-profile",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Peppol BIS Billing 3 for public-sector exchange, the Swedish rules and the endpoint scheme ids. No source read"
+    },
+    {
+      "app_role": "invoice-text",
+      "name": "se-invoice-texts-sv",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Mandatory phrases per tax code (reverse charge, intra-EU, export, exemption). Statutory wording to be verified"
+    },
+    {
+      "app_role": "payment",
+      "name": "se-payment-schemes",
+      "file": "payment/se-payment-schemes.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null,
+      "note": "Bankgiro, Plusgiro, OCR reference, Autogiro, SEPA: identifiers, core homes. No source read, thinner than the Danish artefact"
+    },
+    {
+      "app_role": "payment",
+      "name": "se-reference-algorithms",
+      "file": "payment/se-reference-algorithms.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null,
+      "note": "Luhn check digit, OCR length digit, bankgiro and plusgiro numbers, IBAN structure, with vectors computed by the build"
+    },
+    {
+      "app_role": "payment",
+      "name": "se-peppol-payment-rules",
+      "file": null,
+      "status": "PLANNED",
+      "note": "The Swedish Peppol rules that need payment data from the core (the DK counterpart: dk-peppol-payment-rules). Not started: no source read"
+    },
+    {
+      "app_role": "payment",
+      "name": "se-pain001-profile",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Codes and rules of the Swedish domestic payment types in pain.001 as a bank describes them (the DK counterpart: dk-pain001-profile). Not started: no bank guide read"
+    }
+  ]
+}
