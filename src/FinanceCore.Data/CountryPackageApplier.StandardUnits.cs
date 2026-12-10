@@ -37,6 +37,12 @@ public sealed partial class CountryPackageApplier
             }
             var r = await commands.CreateAsync("unit-conversions", tenantId, Context(prefix + itemId, "write.config"),
                 new CreateInventoryMasterRequest(Fields(("from_unit", from), ("to_unit", to), ("factor", decimal.Parse(factor, NumberStyles.Number, CultureInfo.InvariantCulture)))), ct);
+            // the tenant's own rows already connect the two units with another factor (10, 3.4): they win, like every object that exists, and the standard row is not created
+            if (r.Status != CommandStatus.Ok && r.Errors.All(e => e.Code == "CONFIG.UNIT_CONVERSION_INCONSISTENT"))
+            {
+                items.Add(new AppliedItem(itemId, "UNIT_CONVERSION", "SKIPPED_EXISTS"));
+                continue;
+            }
             string action = Classify(itemId, r);
             items.Add(new AppliedItem(itemId, "UNIT_CONVERSION", action, action == "CREATED" ? EntityOf(r.Value) : null));
         }

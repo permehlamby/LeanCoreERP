@@ -137,6 +137,60 @@ public class InventoryMasterTests
     }
 
     [Fact]
+    public async Task ConversionsOfOneTenantDoNotContradictEachOther()
+    {
+        var c = await NewAsync();
+        var t = c.T;
+        // 1 t = 1000 kg and 1 kg = 1000 g
+        Guid tk = await CreateAsync(c, "unit-conversions", "k1", D(("from_unit", "TNE"), ("to_unit", "KGM"), ("factor", 1000)));
+        Guid kg = await CreateAsync(c, "unit-conversions", "k2", D(("from_unit", "KGM"), ("to_unit", "GRM"), ("factor", 1000)));
+
+        // so 1 t cannot be 10 g: refused, with what the other rows imply and the route
+        var bad = await c.Cmds.CreateAsync("unit-conversions", t.TenantId, Write(t, "k3"), new(D(("from_unit", "TNE"), ("to_unit", "GRM"), ("factor", 10m))));
+        Assert.Equal(["CONFIG.UNIT_CONVERSION_INCONSISTENT"], Codes(bad));
+        var error = bad.Errors.Single();
+        Assert.Equal("/fields/factor", error.Path);
+        Assert.Contains(error.Params!, p => p.Key == "implied_factor" && Equals(p.Value, "1000000"));
+        Assert.Contains(error.Params!, p => p.Key == "via" && Equals(p.Value, "TNE > KGM > GRM"));
+        Assert.Equal(2L, await t.ScalarAsync<long>("select count(*) from core.unit_conversion where tenant_id = @t", ("t", t.TenantId)));
+
+        // the other direction with the wrong factor too; the right value is accepted, in either direction
+        Assert.Equal(["CONFIG.UNIT_CONVERSION_INCONSISTENT"], Codes(await c.Cmds.CreateAsync("unit-conversions", t.TenantId, Write(t, "k4"), new(D(("from_unit", "GRM"), ("to_unit", "TNE"), ("factor", 0.00001m))))));
+        Guid tg = await CreateAsync(c, "unit-conversions", "k5", D(("from_unit", "GRM"), ("to_unit", "TNE"), ("factor", 0.000001m)));
+
+        // a changed factor must stay consistent: 1 kg = 500 g would make 1 t = 500000 g, not 1000000 g
+        Assert.Equal(["CONFIG.UNIT_CONVERSION_INCONSISTENT"], Codes(await c.Cmds.UpdateAsync("unit-conversions", t.TenantId, Write(t, "k6"), new(kg, 1, D(("factor", 500))))));
+        // ... and a change of the row that closes the circle is judged against the other two
+        Assert.Equal(["CONFIG.UNIT_CONVERSION_INCONSISTENT"], Codes(await c.Cmds.UpdateAsync("unit-conversions", t.TenantId, Write(t, "k7"), new(tg, 1, D(("factor", 0.00001m))))));
+        Assert.Equal(1000m, (await GetAsync(c, "unit-conversions", kg)).GetProperty("factor").GetDecimal());
+
+        // a deactivated row is not judged, and cannot come back while it contradicts the active ones
+        Assert.Equal(CommandStatus.Ok, (await c.Cmds.DeactivateAsync("unit-conversions", t.TenantId, Write(t, "k8"), new(tg, 1, "OBSOLETE"))).Status);
+        Assert.Equal(CommandStatus.Ok, (await c.Cmds.UpdateAsync("unit-conversions", t.TenantId, Write(t, "k9"), new(kg, 1, D(("factor", 500))))).Status);   // the cycle is open now
+        Assert.Equal(CommandStatus.Ok, (await c.Cmds.UpdateAsync("unit-conversions", t.TenantId, Write(t, "k10"), new(tg, 2, D(("factor", 0.000005m))))).Status);   // an inactive row is not judged
+        var back = await c.Cmds.ReactivateAsync("unit-conversions", t.TenantId, Write(t, "k11"), new(tg, 3, "REACTIVATED"));
+        Assert.Equal(["CONFIG.UNIT_CONVERSION_INCONSISTENT"], Codes(back));
+        Assert.Equal("/id", back.Errors.Single().Path);
+        // the kilogram row put right is not enough while the gram row itself is wrong; with both right the reactivation is accepted
+        Assert.Equal(CommandStatus.Ok, (await c.Cmds.UpdateAsync("unit-conversions", t.TenantId, Write(t, "k12"), new(kg, 2, D(("factor", 1000))))).Status);
+        Assert.Equal(["CONFIG.UNIT_CONVERSION_INCONSISTENT"], Codes(await c.Cmds.ReactivateAsync("unit-conversions", t.TenantId, Write(t, "k13"), new(tg, 3, "REACTIVATED"))));
+        Assert.Equal(CommandStatus.Ok, (await c.Cmds.UpdateAsync("unit-conversions", t.TenantId, Write(t, "k14"), new(tg, 3, D(("factor", 0.000001m))))).Status);
+        Assert.Equal(CommandStatus.Ok, (await c.Cmds.ReactivateAsync("unit-conversions", t.TenantId, Write(t, "k15"), new(tg, 4, "REACTIVATED"))).Status);
+        _ = tk;
+    }
+
+    [Fact]
+    public async Task UnconnectedUnitsAndOtherDimensionsAreNotAffected()
+    {
+        var c = await NewAsync();
+        var t = c.T;
+        await CreateAsync(c, "unit-conversions", "m1", D(("from_unit", "TNE"), ("to_unit", "KGM"), ("factor", 1000)));
+        await CreateAsync(c, "unit-conversions", "m2", D(("from_unit", "LTR"), ("to_unit", "MLT"), ("factor", 1000)));
+        await CreateAsync(c, "unit-conversions", "m3", D(("from_unit", "MTR"), ("to_unit", "CMT"), ("factor", 100)));
+        Assert.Equal(3L, await t.ScalarAsync<long>("select count(*) from core.unit_conversion where tenant_id = @t", ("t", t.TenantId)));
+    }
+
+    [Fact]
     public async Task WarehousesLocationsItemCompaniesAndItemWarehousesHangTogether()
     {
         var c = await NewAsync();

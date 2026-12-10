@@ -12,7 +12,7 @@ namespace FinanceCore.Data;
 internal sealed record MasterSpec(
     string Table, string IdColumn, string Entity, string IdPath, string Resource, string Permission,
     IReadOnlyList<MasterField> CreateFields, IReadOnlyList<MasterField> UpdateFields, string[] Required, string[] ExtraColumns,
-    MasterCheck Check, MasterDeactivateGuard? DeactivateGuard = null)
+    MasterCheck Check, MasterDeactivateGuard? DeactivateGuard = null, MasterReactivateGuard? ReactivateGuard = null)
 {
     public IReadOnlyList<string> Columns => [.. CreateFields.Select(f => f.Name).Union(UpdateFields.Select(f => f.Name)), "active", "row_version", .. ExtraColumns];
 }
@@ -28,6 +28,9 @@ internal sealed record MasterCheckInput(
 }
 
 internal delegate Task<List<CommandError>> MasterCheck(MasterCheckInput input);
+
+/// <summary>Returns an error when the row must not be reactivated (the row as it will be again active must agree with the rest). <paramref name="row"/> holds the columns of the spec as text.</summary>
+internal delegate Task<CommandError?> MasterReactivateGuard(TenantTransaction tx, Guid tenantId, Guid id, Dictionary<string, string?> row, CancellationToken ct);
 
 /// <summary>Returns an error when the row must not be deactivated. <paramref name="row"/> holds the columns of the spec as text.</summary>
 internal delegate Task<CommandError?> MasterDeactivateGuard(TenantTransaction tx, Guid tenantId, Guid id, Dictionary<string, string?> row, CancellationToken ct);
@@ -135,6 +138,7 @@ internal sealed class MasterTableCommands(NpgsqlDataSource source)
                 return Reject(Error("CONFIG.ROW_VERSION_MISMATCH", "P2", "/expected_version", ("current_version", version), ("expected_version", req.ExpectedVersion)));
             if (deactivate && spec.DeactivateGuard is not null && await spec.DeactivateGuard(tx, tenantId, req.Id, row, ct) is { } blocked) return Reject(blocked);
             if ((row["active"] == "true") != deactivate) return Reject(Error("SCHEMA.NO_EFFECTIVE_CHANGE", "P6", spec.IdPath, ("active", row["active"])));
+            if (!deactivate && spec.ReactivateGuard is not null && await spec.ReactivateGuard(tx, tenantId, req.Id, row, ct) is { } refused) return Reject(refused);
 
             await using (var cmd = tx.Command(
                 $"update core.{spec.Table} set active = @a, row_version = row_version + 1, updated_at = now(), updated_by = @by where tenant_id = @t and {spec.IdColumn} = @id"))

@@ -133,8 +133,33 @@ public sealed class InventoryMasterCommands(NpgsqlDataSource source)
             // the lookup takes the row or its inverse (3.4), so a pair exists once
             await Duplicate(i, errors, "select 1 from core.unit_conversion where tenant_id = @t and ((from_unit = @f and to_unit = @o) or (from_unit = @o and to_unit = @f)) and unit_conversion_id is distinct from @id::uuid",
                 "/fields/to_unit", ("f", from), ("o", to));
+            // the rows of the tenant must not contradict each other (10, 3.4): 1 t = 1000 kg and 1 kg = 1000 g make 1 t = 10 g wrong. An inactive row is checked when it is reactivated.
+            if (errors.Count == 0 && i.Changed("factor") && (i.Creating || i.Current!["active"] == "true"))
+                if (await InconsistencyAsync(i.Tx, i.TenantId, i.Id, from, to, decimal.Parse(i.Get("factor")!, CultureInfo.InvariantCulture), "/fields/factor", i.Ct) is { } conflict) errors.Add(conflict);
             return errors;
-        });
+        },
+        ReactivateGuard: (tx, tenantId, id, row, ct) =>
+            InconsistencyAsync(tx, tenantId, id, row["from_unit"]!, row["to_unit"]!, decimal.Parse(row["factor"]!, CultureInfo.InvariantCulture), "/id", ct));
+
+    /// <summary>
+    /// CONFIG.UNIT_CONVERSION_INCONSISTENT when the row (a new one, a changed factor, or an inactive one that becomes active) contradicts the other ACTIVE rows of the tenant: its two units are
+    /// already connected through them and the factor differs. Exact (UnitConversionConsistency). Parameters: the units, the factor sent, what the other rows imply, and the route.
+    /// </summary>
+    private static async Task<CommandError?> InconsistencyAsync(TenantTransaction tx, Guid tenantId, Guid? id, string from, string to, decimal factor, string path, CancellationToken ct)
+    {
+        var others = new List<UnitConversionConsistency.Edge>();
+        await using (var cmd = tx.Command("select from_unit, to_unit, factor from core.unit_conversion where tenant_id = @t and active and unit_conversion_id is distinct from @id::uuid"))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId);
+            cmd.Parameters.AddWithValue("id", (object?)id ?? DBNull.Value);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct)) others.Add(new(r.GetString(0), r.GetString(1), r.GetDecimal(2)));
+        }
+        return UnitConversionConsistency.Check(others, from, to, factor) is { } c
+            ? Error("CONFIG.UNIT_CONVERSION_INCONSISTENT", "P2", path, ("from_unit", from), ("to_unit", to), ("factor", factor.ToString("0.##########", CultureInfo.InvariantCulture)),
+                ("implied_factor", c.ImpliedFactor), ("via", string.Join(" > ", c.Path)))
+            : null;
+    }
 
     // ---------------------------------------------------------------------------------------------------------
     // warehouses and locations
