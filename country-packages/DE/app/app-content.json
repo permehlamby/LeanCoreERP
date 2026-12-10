@@ -1,0 +1,75 @@
+{
+  "note": "Class C content. The core never reads these artefacts, it stores only the digests in the apply record (18, 4.5). Entries with status PLANNED have no file yet",
+  "artefacts": [
+    {
+      "app_role": "reporting",
+      "name": "de-skr03-chart-structure",
+      "file": "reporting/de-skr03-chart-structure.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null,
+      "note": "Classes of SKR03 and the author's blocks"
+    },
+    {
+      "app_role": "filing",
+      "name": "de-vat-return-layout",
+      "file": "filing/de-vat-return-layout.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null
+    },
+    {
+      "app_role": "filing",
+      "name": "de-vat-period-advice",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Limits for monthly and quarterly advance returns. Advice only, the core never computes tax. No source read"
+    },
+    {
+      "app_role": "saft-export",
+      "name": "de-datev-export",
+      "file": null,
+      "status": "PLANNED",
+      "note": "DATEV is the national exchange format (18, T7, T12): the mapping of the core data sets to DATEV and of suffixed accounts to SKR03 numbers and the Steuerschlüssel is an app artefact. Germany needs no national SAF-T in the sources of 18. Not started"
+    },
+    {
+      "app_role": "einvoice-syntax",
+      "name": "de-xrechnung-zugferd-profile",
+      "file": null,
+      "status": "PLANNED",
+      "note": "XRechnung (CIUS of EN 16931) and ZUGFeRD, Leitweg-ID, and the mandate dates (receipt since 2025, issue from 2027 and 2028 in phases per a secondary source in 18, T8). No source read"
+    },
+    {
+      "app_role": "invoice-text",
+      "name": "de-invoice-texts-de",
+      "file": null,
+      "status": "PLANNED",
+      "note": "Mandatory phrases per tax code (reverse charge, intra-EU, export, exemption). Statutory wording to be verified"
+    },
+    {
+      "app_role": "payment",
+      "name": "de-payment-schemes",
+      "file": "payment/de-payment-schemes.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null,
+      "note": "SEPA credit transfer and direct debit, creditor reference: identifiers and core homes. No source read"
+    },
+    {
+      "app_role": "payment",
+      "name": "de-reference-algorithms",
+      "file": "payment/de-reference-algorithms.json",
+      "media_type": "application/json",
+      "status": "DRAFT",
+      "digest": null,
+      "note": "IBAN modulus 97, ISO 11649 reference, with vectors computed by the build"
+    },
+    {
+      "app_role": "payment",
+      "name": "de-pain001-profile",
+      "file": null,
+      "status": "PLANNED",
+      "note": "The German usage of pain.001 and pain.008 as a bank describes it (the DK counterpart: dk-pain001-profile). Not started: no bank guide read"
+    }
+  ]
+}

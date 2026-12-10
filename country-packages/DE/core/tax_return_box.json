@@ -1,0 +1,29 @@
+{
+  "resource": "tax-return-boxes",
+  "scope": "TENANT",
+  "note": "Symbolic box codes DE_KZnn for the STANDARD return, one per Kennzahl (Kz) of the Umsatzsteuer-Voranmeldung that the codes use, and DE_T_* for the tax amounts that the form computes from a base (19 and 7 per cent on Kz 81, 86, 89 and 93): the core returns tax totals per box, so they have a box of their own, which the filing app does not send. Kennzahlen and names were written from knowledge of the form and must be reconciled with the current form (ELSTER) before RELEASED. Not in 0.1.0: Kz 35 and 36 (other rates), 48, 49 and the other 13b and construction Kennzahlen, Kz 91 (tax-free acquisitions), Kz 69, 64, 63 (corrections, deduction rules) and the derived Kz 83 (Verbleibende Umsatzsteuer-Vorauszahlung, a calculated field in app/filing/de-vat-return-layout.json). EC_LIST (Zusammenfassende Meldung) has no boxes: its rows are per partner, country and category (08, 6.4). The OSS return is not in 0.1.0",
+  "objects": [
+    {"item_id":"DE-BOX-KZ81","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ81","name":"Kz 81: Lieferungen und sonstige Leistungen zu 19 % (Bemessungsgrundlage)","box_group":"BASE_SALES"},
+    {"item_id":"DE-BOX-KZ86","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ86","name":"Kz 86: Lieferungen und sonstige Leistungen zu 7 % (Bemessungsgrundlage)","box_group":"BASE_SALES"},
+    {"item_id":"DE-BOX-T_OUT19","country_code":"DE","return_type":"STANDARD","box_code":"DE_T_OUT19","name":"Umsatzsteuer 19 % auf Kz 81 (vom Formular berechnet)","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-T_OUT07","country_code":"DE","return_type":"STANDARD","box_code":"DE_T_OUT07","name":"Umsatzsteuer 7 % auf Kz 86 (vom Formular berechnet)","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ41","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ41","name":"Kz 41: Innergemeinschaftliche Lieferungen an Abnehmer mit USt-IdNr.","box_group":"BASE_EXEMPT"},
+    {"item_id":"DE-BOX-KZ42","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ42","name":"Kz 42: Lieferungen des ersten Abnehmers bei Dreiecksgeschäften","box_group":"BASE_EXEMPT"},
+    {"item_id":"DE-BOX-KZ43","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ43","name":"Kz 43: Weitere steuerfreie Umsätze mit Vorsteuerabzug (Ausfuhr)","box_group":"BASE_EXEMPT"},
+    {"item_id":"DE-BOX-KZ21","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ21","name":"Kz 21: Nicht steuerbare sonstige Leistungen nach § 18b Satz 1 Nr. 2 UStG","box_group":"BASE_EXEMPT"},
+    {"item_id":"DE-BOX-KZ45","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ45","name":"Kz 45: Übrige nicht steuerbare Umsätze (Leistungsort nicht im Inland)","box_group":"BASE_EXEMPT"},
+    {"item_id":"DE-BOX-KZ60","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ60","name":"Kz 60: Umsätze, für die der Leistungsempfänger die Steuer nach § 13b schuldet","box_group":"BASE_EXEMPT"},
+    {"item_id":"DE-BOX-KZ89","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ89","name":"Kz 89: Innergemeinschaftliche Erwerbe zu 19 % (Bemessungsgrundlage)","box_group":"BASE_PURCHASE"},
+    {"item_id":"DE-BOX-KZ93","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ93","name":"Kz 93: Innergemeinschaftliche Erwerbe zu 7 % (Bemessungsgrundlage)","box_group":"BASE_PURCHASE"},
+    {"item_id":"DE-BOX-T_IGE19","country_code":"DE","return_type":"STANDARD","box_code":"DE_T_IGE19","name":"Umsatzsteuer 19 % auf Kz 89 (vom Formular berechnet)","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-T_IGE07","country_code":"DE","return_type":"STANDARD","box_code":"DE_T_IGE07","name":"Umsatzsteuer 7 % auf Kz 93 (vom Formular berechnet)","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ46","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ46","name":"Kz 46: Leistungen eines im Ausland ansässigen Unternehmers nach § 13b Abs. 1 (Bemessungsgrundlage)","box_group":"BASE_PURCHASE"},
+    {"item_id":"DE-BOX-KZ47","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ47","name":"Kz 47: Umsatzsteuer auf Kz 46","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ84","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ84","name":"Kz 84: Übrige Leistungen nach § 13b Abs. 2 (Bemessungsgrundlage)","box_group":"BASE_PURCHASE"},
+    {"item_id":"DE-BOX-KZ85","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ85","name":"Kz 85: Umsatzsteuer auf Kz 84","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ66","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ66","name":"Kz 66: Vorsteuerbeträge aus Rechnungen von anderen Unternehmern","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ61","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ61","name":"Kz 61: Vorsteuer aus dem innergemeinschaftlichen Erwerb","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ62","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ62","name":"Kz 62: Entrichtete Einfuhrumsatzsteuer","box_group":"VAT_AMOUNT"},
+    {"item_id":"DE-BOX-KZ67","country_code":"DE","return_type":"STANDARD","box_code":"DE_KZ67","name":"Kz 67: Vorsteuer aus Leistungen im Sinne des § 13b","box_group":"VAT_AMOUNT"}
+  ]
+}

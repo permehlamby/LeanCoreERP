@@ -284,6 +284,8 @@ Written 2026-10-14 as DRAFT: `EU_VAT` 1.0.0, `STD_EN16931` 1.0.0 and `STD_SAFT_O
 
 **SE 0.1.0 written 2026-12-09 (DRAFT, F-IMPL-164)** with the scope of DK 0.5.0: BAS subset, 33 VAT codes, rules, series, retention (the first use of CALENDAR_YEAR_END_OF_FISCAL_YEAR, ADR-198), roles, determination and payment identifiers. Unlike DK it was authored from knowledge, with no source file and no source document read, so every item is UNVERIFIED and the chart is a subset. Findings: F-SE-2 (the apply accepted no YEARLY return, now allowed, and a package restricts the frequencies it allows), F-SE-3 (the cash method stays unsupported, ADR-199), F-SE-5 (suffixed system accounts, to confirm with a Swedish client). Country owner and legal reviewer for SE are still to be named (row Q3). Details in country-packages/SE/CHANGELOG.md.
 
+**DE 0.1.0 written 2026-12-10 (DRAFT, F-IMPL-165)** with the same scope: SKR03 subset (120 accounts), 22 UStVA boxes, 23 VAT codes, 11 rules, retention 10/8/6 years from the end of the calendar year of the record (`CALENDAR_YEAR_END_OF_RECORD`), app content with IBAN and ISO 11649 algorithms. Authored from knowledge, nothing read and nothing verified; Ist-Versteuerung unsupported (ADR-199), SKR04, DATEV export and XRechnung only PLANNED.
+
 Open: (a) named legal reviewer for DK, (b) design of partial deduction (ADR-201), (c) before the DE and SE packages start: country owners and the gap analysis of the national files, (d) NO as a later test round, (e) the sign convention of `tax_code_version_box.sign` (the package convention is proposed for 08, 6.4 and 07, 8.3 unless you object).
 
 ## 12. ADRs raised by this spec (ACCEPTED 2026-10-14, full text in 01-adr-log)

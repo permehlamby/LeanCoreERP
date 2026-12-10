@@ -1,0 +1,97 @@
+{
+  "note": "Class C content (18, 4.5): the core never reads it. Catalogue of the German payment identifiers the treasury and invoicing apps (22) need to know. NO source document was read in this build: every fact is the author's knowledge, basis NOT_READ, state UNVERIFIED. Thinner than the Danish artefact, as the Swedish one. To do before RELEASED: read the Deutsche Bundesbank and EPC scheme documents and one bank's guide",
+  "schemes": [
+    {
+      "code": "SEPA_CT",
+      "name": "SEPA credit transfer",
+      "direction": "IN and OUT",
+      "identifiers": [
+        {
+          "name": "iban",
+          "length": 22,
+          "rule": "ISO13616_MOD97",
+          "basis": "NOT_READ"
+        },
+        {
+          "name": "bic",
+          "rule": "Optional for payments inside the SEPA area",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "the company's IBAN",
+          "core": "company_bank_account.iban with account_scheme IBAN (07, 9.5)",
+          "state": "MAPPED"
+        }
+      ],
+      "facts": [
+        {
+          "text": "The standard domestic and cross-border euro transfer in Germany. The payment file is pain.001 (STD_ISO20022)",
+          "basis": "NOT_READ"
+        }
+      ]
+    },
+    {
+      "code": "SEPA_DD",
+      "name": "SEPA direct debit (Core and B2B)",
+      "direction": "IN",
+      "identifiers": [
+        {
+          "name": "creditor_id",
+          "rule": "DE_CREDITOR_ID",
+          "basis": "NOT_READ"
+        },
+        {
+          "name": "mandate_reference",
+          "rule": "Assigned by the creditor, up to 35 characters",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "creditor identifier",
+          "core": "company_bank_account.account_identifier with account_scheme DE_SEPA_CREDITOR_ID (07, 9.5, ADR-223)",
+          "state": "MAPPED"
+        },
+        {
+          "data": "mandate",
+          "core": "none: the mandate register belongs to the collection app (22, 5)",
+          "state": "APP"
+        }
+      ],
+      "facts": [
+        {
+          "text": "Core and B2B differ in who may use them and in the return rights. The rules were not read",
+          "basis": "NOT_READ"
+        }
+      ]
+    },
+    {
+      "code": "DE_RF_REFERENCE",
+      "name": "Structured creditor reference (ISO 11649, RF)",
+      "direction": "IN",
+      "identifiers": [
+        {
+          "name": "creditor_reference",
+          "length": "5 to 25",
+          "rule": "ISO11649_RF",
+          "basis": "NOT_READ"
+        }
+      ],
+      "core_home": [
+        {
+          "data": "the reference on the invoice",
+          "core": "journal_line_open_item.payment_reference of the AR open item (100 characters, free text)",
+          "state": "MAPPED, set by the app after the post as for the Danish payment id (22, 4.2)"
+        }
+      ],
+      "facts": [
+        {
+          "text": "Allows automatic matching of the incoming payment. Use in German invoices is not confirmed",
+          "basis": "NOT_READ"
+        }
+      ]
+    }
+  ]
+}

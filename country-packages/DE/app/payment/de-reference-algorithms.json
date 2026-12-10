@@ -1,0 +1,72 @@
+{
+  "note": "Class C content. Check algorithms and structure rules for the German payment identifiers, with test vectors. NO source document was read in this build: the rules are written from the author's knowledge. The vectors are COMPUTED by the build from the rule as stated here, and a test recomputes them in C#. The IBAN example and the creditor reference example are the ones the author remembers from the published examples (the IBAN registry and ISO 11649): both pass the check, which shows that the example is consistent with the rule. Every rule is UNVERIFIED",
+  "algorithms": [
+    {
+      "code": "ISO13616_MOD97",
+      "applies_to": [
+        "DE_IBAN"
+      ],
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "Move the first four characters of the IBAN to the end, replace each letter by two digits (A=10 to Z=35) and take the number modulo 97: it is 1 for a valid IBAN. The check digits of a new IBAN are 98 minus the remainder of the BBAN, the country code and 00 treated the same way",
+      "test_vectors": [
+        {
+          "iban": "DE89370400440532013000",
+          "mod97": 1,
+          "state": "COMPUTED"
+        },
+        {
+          "bban": "370400440532013000",
+          "country": "DE",
+          "check": "89",
+          "state": "COMPUTED"
+        },
+        {
+          "bban": "100100100000000001",
+          "country": "DE",
+          "check": "36",
+          "iban": "DE36100100100000000001",
+          "state": "COMPUTED",
+          "note": "Synthetic, not a real account"
+        }
+      ]
+    },
+    {
+      "code": "ISO11649_RF",
+      "applies_to": [
+        "DE_RF_REFERENCE"
+      ],
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "A creditor reference is RF, two check digits and up to 21 alphanumeric characters. The check digits are 98 minus the remainder modulo 97 of the reference followed by RF00 with letters replaced by two digits",
+      "test_vectors": [
+        {
+          "reference": "539007547034",
+          "check": "18",
+          "full": "RF18539007547034",
+          "state": "COMPUTED"
+        },
+        {
+          "reference": "1234567890",
+          "check": "47",
+          "full": "RF471234567890",
+          "state": "COMPUTED"
+        }
+      ]
+    }
+  ],
+  "account_structure": [
+    {
+      "code": "DE_IBAN",
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "22 characters: DE, two check digits, the 8 digit bank code (Bankleitzahl) and the 10 digit account number (padded with zeros on the left). The check of the account number by the bank's own method (Prüfzifferverfahren) is bank specific and is NOT in this package"
+    },
+    {
+      "code": "DE_CREDITOR_ID",
+      "basis": "NOT_READ",
+      "state": "ASSUMED",
+      "rule": "SEPA creditor identifier (Gläubiger-Identifikationsnummer): 18 characters, DE, two check digits, a three character creditor business code (ZZZ by default) and an 11 character national identifier. The check digit rule is NOT written down here"
+    }
+  ]
+}

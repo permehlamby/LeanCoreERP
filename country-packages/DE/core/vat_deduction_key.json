@@ -1,0 +1,8 @@
+{
+  "resource": "vat-deduction-keys",
+  "scope": "COMPANY",
+  "note": "One key, used by the codes VP19 and VP07 (apportionment of input VAT for mixed use, § 15 Abs. 4 UStG as the author reads it). The package creates the key, never a rate: the rate is company input (pro_rata_rate_pct) or vat-deduction-rates:create-version later. The core never computes a rate (19, A1)",
+  "objects": [
+    {"item_id":"DE-DKEY-PRO_RATA","ref":"key_pro_rata","registration":"$registration","key_code":"PRO_RATA","kind":"PRO_RATA","description":"Aufteilungsschlüssel für Vorsteuer bei gemischter Verwendung (anteiliger Abzug)","active":true}
+  ]
+}

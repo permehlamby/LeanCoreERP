@@ -1,0 +1,15 @@
+{
+  "resource": "account-role-assignments",
+  "note": "Roles of 07, 6.3 mapped to accounts of the SKR03 chart of this package. Roles that need an account SKR03 does not name use a horizontal dimension of an SKR03 account (suffix). One account has one role (07, 6.3 F8). IC roles are per counterpart company and cannot be package content. Roles resolved by account_determination are in core/account_determination.json",
+  "objects": [
+    {"item_id":"DE-ROL-0001","role_code":"ROUNDING","account":"acc_4900-1","effective_from":"APPLY_TIME"},
+    {"item_id":"DE-ROL-0002","role_code":"TAX_ROUNDING","account":"acc_4900-2","effective_from":"APPLY_TIME"},
+    {"item_id":"DE-ROL-0003","role_code":"FX_REALISED","account":"acc_2150-1","effective_from":"APPLY_TIME","note":"Realised differences are netted on one account because the role has one account (design choice as in the DK package). SKR03 has separate expense (2150) and income (2660) accounts"},
+    {"item_id":"DE-ROL-0004","role_code":"FX_UNREALISED_GAIN","account":"acc_2660-2","effective_from":"APPLY_TIME"},
+    {"item_id":"DE-ROL-0005","role_code":"FX_UNREALISED_LOSS","account":"acc_2150-2","effective_from":"APPLY_TIME"},
+    {"item_id":"DE-ROL-0006","role_code":"RETAINED_EARNINGS","account":"acc_0860","effective_from":"APPLY_TIME","note":"Gewinnvortrag vor Verwendung. Choice of account to confirm with the first German client"},
+    {"item_id":"DE-ROL-0007","role_code":"VAT_SETTLEMENT","account":"acc_1780","vat_registration":"$registration","effective_from":"APPLY_TIME","note":"Umsatzsteuer-Vorauszahlungen. A refund position is a negative balance on this account"},
+    {"item_id":"DE-ROL-0008","role_code":"MIGRATION_CLEARING","account":"acc_1590-M","effective_from":"APPLY_TIME"},
+    {"item_id":"DE-ROL-0009","role_code":"HISTORY_RESULT","account":"acc_0860-H","effective_from":"APPLY_TIME"}
+  ]
+}

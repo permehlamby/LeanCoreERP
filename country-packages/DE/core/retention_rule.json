@@ -1,0 +1,17 @@
+{
+  "resource": "retention-rules",
+  "note": "From the end of the calendar year of the record (CALENDAR_YEAR_END_OF_RECORD, ADR-198, 18, T3): 10 years for books and records (ledger, VAT return, stock, snapshots, audit), 8 years for invoices issued (accounting vouchers, a secondary source says 8 since 2025, before 10), 6 years for orders and fulfilment as commercial letters. Which core record class counts as which legal category is a package decision to verify (18, T4). Snapshot rules are never shorter than the ledger rule (12, 4.1 consistency rule). READ_LOG is a platform design default, not law",
+  "defaults": {"country_code":"DE","retention_years":10,"start_event":"CALENDAR_YEAR_END_OF_RECORD","legal_basis":"HGB § 257 and Abgabenordnung § 147 (periods per secondary sources). Paragraph and period of each class not confirmed","effective_from":"APPLY_TIME"},
+  "objects": [
+    {"item_id":"DE-RET-LEDGER","record_class":"LEDGER"},
+    {"item_id":"DE-RET-VATRET","record_class":"VAT_RETURN"},
+    {"item_id":"DE-RET-STOCK","record_class":"STOCK"},
+    {"item_id":"DE-RET-ORDER","record_class":"ORDER","retention_years":6},
+    {"item_id":"DE-RET-FULFIL","record_class":"FULFILMENT","retention_years":6},
+    {"item_id":"DE-RET-INVISS","record_class":"INVOICE_ISSUE","retention_years":8},
+    {"item_id":"DE-RET-LSNAP","record_class":"LEGAL_SNAPSHOT"},
+    {"item_id":"DE-RET-ASNAP","record_class":"ADDRESS_SNAPSHOT"},
+    {"item_id":"DE-RET-AUDIT","record_class":"AUDIT_LOG"},
+    {"item_id":"DE-RET-READ","record_class":"READ_LOG","retention_years":1,"start_event":"RECORD_DATE","legal_basis":"Platform design default, not law"}
+  ]
+}

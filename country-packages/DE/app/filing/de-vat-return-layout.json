@@ -1,0 +1,171 @@
+{
+  "return_type": "STANDARD",
+  "country_code": "DE",
+  "status": "DRAFT, UNVERIFIED",
+  "note": "App content. Labels are German and map the symbolic box codes of core/tax_return_box.json to the Kennzahlen of the Umsatzsteuer-Voranmeldung. The DE_T_* boxes hold tax amounts that the form computes from the bases and does not take as entries (the filing app does not send them). The derived Kz 83 is computed by the app from the box totals of the core (08, 6.4). Reconcile with the current form (ELSTER) before RELEASED",
+  "boxes": [
+    {
+      "box_code": "DE_KZ81",
+      "kz": "81",
+      "label_de": "Kz 81: Lieferungen und sonstige Leistungen zu 19 % (Bemessungsgrundlage)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ86",
+      "kz": "86",
+      "label_de": "Kz 86: Lieferungen und sonstige Leistungen zu 7 % (Bemessungsgrundlage)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_T_OUT19",
+      "kz": null,
+      "label_de": "Umsatzsteuer 19 % auf Kz 81 (vom Formular berechnet)",
+      "field_kind": "AMOUNT",
+      "entry_field": false
+    },
+    {
+      "box_code": "DE_T_OUT07",
+      "kz": null,
+      "label_de": "Umsatzsteuer 7 % auf Kz 86 (vom Formular berechnet)",
+      "field_kind": "AMOUNT",
+      "entry_field": false
+    },
+    {
+      "box_code": "DE_KZ41",
+      "kz": "41",
+      "label_de": "Kz 41: Innergemeinschaftliche Lieferungen an Abnehmer mit USt-IdNr.",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ42",
+      "kz": "42",
+      "label_de": "Kz 42: Lieferungen des ersten Abnehmers bei Dreiecksgeschäften",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ43",
+      "kz": "43",
+      "label_de": "Kz 43: Weitere steuerfreie Umsätze mit Vorsteuerabzug (Ausfuhr)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ21",
+      "kz": "21",
+      "label_de": "Kz 21: Nicht steuerbare sonstige Leistungen nach § 18b Satz 1 Nr. 2 UStG",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ45",
+      "kz": "45",
+      "label_de": "Kz 45: Übrige nicht steuerbare Umsätze (Leistungsort nicht im Inland)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ60",
+      "kz": "60",
+      "label_de": "Kz 60: Umsätze, für die der Leistungsempfänger die Steuer nach § 13b schuldet",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ89",
+      "kz": "89",
+      "label_de": "Kz 89: Innergemeinschaftliche Erwerbe zu 19 % (Bemessungsgrundlage)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ93",
+      "kz": "93",
+      "label_de": "Kz 93: Innergemeinschaftliche Erwerbe zu 7 % (Bemessungsgrundlage)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_T_IGE19",
+      "kz": null,
+      "label_de": "Umsatzsteuer 19 % auf Kz 89 (vom Formular berechnet)",
+      "field_kind": "AMOUNT",
+      "entry_field": false
+    },
+    {
+      "box_code": "DE_T_IGE07",
+      "kz": null,
+      "label_de": "Umsatzsteuer 7 % auf Kz 93 (vom Formular berechnet)",
+      "field_kind": "AMOUNT",
+      "entry_field": false
+    },
+    {
+      "box_code": "DE_KZ46",
+      "kz": "46",
+      "label_de": "Kz 46: Leistungen eines im Ausland ansässigen Unternehmers nach § 13b Abs. 1 (Bemessungsgrundlage)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ47",
+      "kz": "47",
+      "label_de": "Kz 47: Umsatzsteuer auf Kz 46",
+      "field_kind": "AMOUNT",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ84",
+      "kz": "84",
+      "label_de": "Kz 84: Übrige Leistungen nach § 13b Abs. 2 (Bemessungsgrundlage)",
+      "field_kind": "BASE",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ85",
+      "kz": "85",
+      "label_de": "Kz 85: Umsatzsteuer auf Kz 84",
+      "field_kind": "AMOUNT",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ66",
+      "kz": "66",
+      "label_de": "Kz 66: Vorsteuerbeträge aus Rechnungen von anderen Unternehmern",
+      "field_kind": "AMOUNT",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ61",
+      "kz": "61",
+      "label_de": "Kz 61: Vorsteuer aus dem innergemeinschaftlichen Erwerb",
+      "field_kind": "AMOUNT",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ62",
+      "kz": "62",
+      "label_de": "Kz 62: Entrichtete Einfuhrumsatzsteuer",
+      "field_kind": "AMOUNT",
+      "entry_field": true
+    },
+    {
+      "box_code": "DE_KZ67",
+      "kz": "67",
+      "label_de": "Kz 67: Vorsteuer aus Leistungen im Sinne des § 13b",
+      "field_kind": "AMOUNT",
+      "entry_field": true
+    }
+  ],
+  "derived": [
+    {
+      "code": "DE_KZ83",
+      "kz": "83",
+      "label_de": "Verbleibende Umsatzsteuer-Vorauszahlung",
+      "formula": "DE_T_OUT19 + DE_T_OUT07 + DE_T_IGE19 + DE_T_IGE07 + DE_KZ47 + DE_KZ85 - DE_KZ66 - DE_KZ61 - DE_KZ62 - DE_KZ67",
+      "note": "Positive: to pay. Negative: refund. The formula is the author's reading of the form (UNVERIFIED)"
+    }
+  ]
+}

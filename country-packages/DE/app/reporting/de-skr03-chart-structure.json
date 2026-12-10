@@ -1,0 +1,270 @@
+{
+  "note": "App content (reporting). The account classes of SKR03 (one digit, as the author knows them) and the author's blocks of two digits with descriptive names. The blocks are NOT the official DATEV account groups (Kontengruppen), which are not read in this build. Not accounts. The core account_group of a package account is H plus the first two digits. The structure of the balance sheet and income statement (HGB, § 266 and § 275) and the DATEV mapping are later artefacts",
+  "source_sha256": null,
+  "rows": [
+    {
+      "no": "0",
+      "kind": "CLASS",
+      "name": "Anlage- und Kapitalkonten"
+    },
+    {
+      "no": "00",
+      "kind": "GROUP",
+      "name": "Immaterielle Vermögensgegenstände",
+      "has_accounts": true
+    },
+    {
+      "no": "02",
+      "kind": "GROUP",
+      "name": "Technische Anlagen und Maschinen",
+      "has_accounts": true
+    },
+    {
+      "no": "03",
+      "kind": "GROUP",
+      "name": "Fuhrpark",
+      "has_accounts": true
+    },
+    {
+      "no": "04",
+      "kind": "GROUP",
+      "name": "Betriebs- und Geschäftsausstattung",
+      "has_accounts": true
+    },
+    {
+      "no": "05",
+      "kind": "GROUP",
+      "name": "Finanzanlagen",
+      "has_accounts": true
+    },
+    {
+      "no": "06",
+      "kind": "GROUP",
+      "name": "Langfristige Verbindlichkeiten",
+      "has_accounts": true
+    },
+    {
+      "no": "08",
+      "kind": "GROUP",
+      "name": "Eigenkapital",
+      "has_accounts": true
+    },
+    {
+      "no": "09",
+      "kind": "GROUP",
+      "name": "Rückstellungen",
+      "has_accounts": true
+    },
+    {
+      "no": "1",
+      "kind": "CLASS",
+      "name": "Finanz- und Privatkonten"
+    },
+    {
+      "no": "10",
+      "kind": "GROUP",
+      "name": "Kasse",
+      "has_accounts": true
+    },
+    {
+      "no": "12",
+      "kind": "GROUP",
+      "name": "Bank",
+      "has_accounts": true
+    },
+    {
+      "no": "13",
+      "kind": "GROUP",
+      "name": "Geldtransit",
+      "has_accounts": true
+    },
+    {
+      "no": "14",
+      "kind": "GROUP",
+      "name": "Forderungen aus Lieferungen und Leistungen",
+      "has_accounts": true
+    },
+    {
+      "no": "15",
+      "kind": "GROUP",
+      "name": "Sonstige Vermögensgegenstände, Vorsteuer",
+      "has_accounts": true
+    },
+    {
+      "no": "16",
+      "kind": "GROUP",
+      "name": "Verbindlichkeiten aus Lieferungen und Leistungen",
+      "has_accounts": true
+    },
+    {
+      "no": "17",
+      "kind": "GROUP",
+      "name": "Sonstige Verbindlichkeiten, Umsatzsteuer",
+      "has_accounts": true
+    },
+    {
+      "no": "18",
+      "kind": "GROUP",
+      "name": "Privatkonten",
+      "has_accounts": true
+    },
+    {
+      "no": "2",
+      "kind": "CLASS",
+      "name": "Abgrenzungskonten"
+    },
+    {
+      "no": "21",
+      "kind": "GROUP",
+      "name": "Zinsen und ähnliche Aufwendungen",
+      "has_accounts": true
+    },
+    {
+      "no": "22",
+      "kind": "GROUP",
+      "name": "Steuern vom Einkommen und Ertrag",
+      "has_accounts": true
+    },
+    {
+      "no": "24",
+      "kind": "GROUP",
+      "name": "Forderungsverluste",
+      "has_accounts": true
+    },
+    {
+      "no": "26",
+      "kind": "GROUP",
+      "name": "Zinserträge und Kursdifferenzen",
+      "has_accounts": true
+    },
+    {
+      "no": "27",
+      "kind": "GROUP",
+      "name": "Sonstige betriebliche Erträge",
+      "has_accounts": true
+    },
+    {
+      "no": "3",
+      "kind": "CLASS",
+      "name": "Wareneingangs- und Bestandskonten"
+    },
+    {
+      "no": "31",
+      "kind": "GROUP",
+      "name": "Fremdleistungen",
+      "has_accounts": true
+    },
+    {
+      "no": "32",
+      "kind": "GROUP",
+      "name": "Wareneingang",
+      "has_accounts": true
+    },
+    {
+      "no": "33",
+      "kind": "GROUP",
+      "name": "Wareneingang 7 %",
+      "has_accounts": true
+    },
+    {
+      "no": "34",
+      "kind": "GROUP",
+      "name": "Wareneingang 19 % und innergemeinschaftlicher Erwerb",
+      "has_accounts": true
+    },
+    {
+      "no": "39",
+      "kind": "GROUP",
+      "name": "Bestände und Bestandsveränderungen",
+      "has_accounts": true
+    },
+    {
+      "no": "4",
+      "kind": "CLASS",
+      "name": "Betriebliche Aufwendungen"
+    },
+    {
+      "no": "41",
+      "kind": "GROUP",
+      "name": "Personalaufwendungen",
+      "has_accounts": true
+    },
+    {
+      "no": "42",
+      "kind": "GROUP",
+      "name": "Raumkosten",
+      "has_accounts": true
+    },
+    {
+      "no": "43",
+      "kind": "GROUP",
+      "name": "Steuern, Versicherungen, Beiträge",
+      "has_accounts": true
+    },
+    {
+      "no": "45",
+      "kind": "GROUP",
+      "name": "Fahrzeugkosten",
+      "has_accounts": true
+    },
+    {
+      "no": "46",
+      "kind": "GROUP",
+      "name": "Werbe- und Reisekosten",
+      "has_accounts": true
+    },
+    {
+      "no": "48",
+      "kind": "GROUP",
+      "name": "Reparaturen, Abschreibungen",
+      "has_accounts": true
+    },
+    {
+      "no": "49",
+      "kind": "GROUP",
+      "name": "Sonstige betriebliche Aufwendungen",
+      "has_accounts": true
+    },
+    {
+      "no": "8",
+      "kind": "CLASS",
+      "name": "Erlöskonten"
+    },
+    {
+      "no": "81",
+      "kind": "GROUP",
+      "name": "Steuerfreie Umsätze",
+      "has_accounts": true
+    },
+    {
+      "no": "83",
+      "kind": "GROUP",
+      "name": "Erlöse 7 %, sonstige Leistungen",
+      "has_accounts": true
+    },
+    {
+      "no": "84",
+      "kind": "GROUP",
+      "name": "Erlöse 19 %",
+      "has_accounts": true
+    },
+    {
+      "no": "87",
+      "kind": "GROUP",
+      "name": "Erlösschmälerungen",
+      "has_accounts": true
+    },
+    {
+      "no": "88",
+      "kind": "GROUP",
+      "name": "Erlöse aus Anlagenverkäufen",
+      "has_accounts": true
+    },
+    {
+      "no": "89",
+      "kind": "GROUP",
+      "name": "Unentgeltliche Wertabgaben",
+      "has_accounts": true
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "resource": "payment-terms",
+  "note": "Commercial conventions, not law. Informational for the core (07, A4). Skonto terms are not included: a company adds its own",
+  "objects": [
+    {
+      "item_id": "DE-PAY-CASH",
+      "code": "SOFORT",
+      "description": "Sofort fällig",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 0,
+      "active": true
+    },
+    {
+      "item_id": "DE-PAY-N7",
+      "code": "NETTO7",
+      "description": "7 Tage netto",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 7,
+      "active": true
+    },
+    {
+      "item_id": "DE-PAY-N14",
+      "code": "NETTO14",
+      "description": "14 Tage netto",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 14,
+      "active": true
+    },
+    {
+      "item_id": "DE-PAY-N30",
+      "code": "NETTO30",
+      "description": "30 Tage netto",
+      "baseline_rule": "DOCUMENT_DATE",
+      "net_days": 30,
+      "active": true
+    },
+    {
+      "item_id": "DE-PAY-EM30",
+      "code": "EM30",
+      "description": "Monatsende plus 30 Tage",
+      "baseline_rule": "END_OF_MONTH",
+      "net_days": 30,
+      "active": true
+    }
+  ]
+}

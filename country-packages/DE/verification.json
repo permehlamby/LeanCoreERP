@@ -1,0 +1,146 @@
+{
+  "package_code": "DE",
+  "package_version": "0.1.0",
+  "format_note": "A record covers item_ids or item_prefixes (all items whose id starts with the prefix) that share one source (refinement of 18, section 6). No item is VERIFIED and no source was read in this build: everything is authored from knowledge. State of the package is therefore DRAFT: the gate of 18, section 6 blocks PRODUCTION apply",
+  "records": [
+    {
+      "item_prefixes": [
+        "DE-ACC-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "DATEV SKR03, version not recorded",
+      "note": "Authored subset, written from knowledge, NOT extracted from an official file. Numbers and names are to be reconciled with the current SKR03 by the reviewer, and the subset is not complete. In doubt: 1572, 1574, 1577, 1772, 1774, 1787, 3120, 3125, 3420, 3425, 8336, 8337 and the names of the 8xxx accounts. account_type, account_group, open_item_mode, tax_code_rule and revalue_flag are package choices without legal claim. Fifteen suffixed accounts are system accounts (horizontal dimensions). 1800 and 1890 are inactive"
+    },
+    {
+      "item_ids": [
+        "DE-ROL-0001",
+        "DE-ROL-0002",
+        "DE-ROL-0003",
+        "DE-ROL-0004",
+        "DE-ROL-0005",
+        "DE-ROL-0006",
+        "DE-ROL-0007",
+        "DE-ROL-0008",
+        "DE-ROL-0009"
+      ],
+      "status": "UNVERIFIED",
+      "note": "Platform roles mapped to SKR03 accounts. 0860 for RETAINED_EARNINGS, 1780 for VAT_SETTLEMENT and the netting of realised FX on one account are package choices to confirm with the first German client"
+    },
+    {
+      "item_ids": [
+        "DE-PAY-CASH",
+        "DE-PAY-N7",
+        "DE-PAY-N14",
+        "DE-PAY-N30",
+        "DE-PAY-EM30",
+        "DE-RET-READ"
+      ],
+      "status": "NOT_APPLICABLE",
+      "note": "Commercial conventions and a platform default, no legal claim"
+    },
+    {
+      "item_ids": [
+        "DE-SET-0001"
+      ],
+      "status": "UNVERIFIED",
+      "note": "tax_rounding_mode PER_DOCUMENT: whether German rules prescribe per document or per line is not checked. Tolerances are design defaults"
+    },
+    {
+      "item_ids": [
+        "DE-REG-0001"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "UStG § 18 (advance return periods), not read in this build",
+      "note": "Allowed frequencies and scheme"
+    },
+    {
+      "item_prefixes": [
+        "DE-BOX-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "ELSTER Umsatzsteuer-Voranmeldung (Kennzahlen), not read in this build",
+      "note": "Kennzahlen and names written from knowledge. Reconcile with the current form, in particular 42, 46 and 47, 84 and 85, 60, and the construction of the DE_T_* tax boxes"
+    },
+    {
+      "item_prefixes": [
+        "DE-TAX-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Umsatzsteuergesetz and BMF guidance, not read in this build",
+      "note": "Codes are package choices. Rates 19 and 7 per cent. To check: the 70 per cent of Bewirtung (VB19), § 13b in Germany (V13B-IN19, UOS), import VAT as input VAT with the customs document (E19, E07), the Kennzahl of services to EU businesses (Kz 21). EN 16931 categories and VATEX codes are placeholders where a note says so"
+    },
+    {
+      "item_prefixes": [
+        "DE-DKEY-",
+        "DE-DRATE-"
+      ],
+      "status": "NOT_APPLICABLE",
+      "note": "Platform mechanism (07, 8.6). The package ships the key and no rate. The rate is company input and carries its own basis note"
+    },
+    {
+      "item_prefixes": [
+        "DE-RUL-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Place-of-supply and reverse-charge rules of the German VAT Act (not checked)",
+      "note": "Permitted alternatives follow the scenario groups of the codes. The default of every purchase scenario is the full-deduction code, also for business types 2 and 4 (as F-DK-15)"
+    },
+    {
+      "item_prefixes": [
+        "DE-NUM-",
+        "DE-NAS-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "EU VAT Directive invoice numbering and § 14 UStG (not checked)",
+      "note": "Sequential unique numbering as the legal requirement, gapless as the stricter platform choice"
+    },
+    {
+      "item_prefixes": [
+        "DE-RET-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "HGB § 257, AO § 147 (10, 8 and 6 years per secondary sources, not read in this build)",
+      "note": "CALENDAR_YEAR_END_OF_RECORD is the reading of ADR-198 for Germany. The assignment of the core record classes to the legal categories (books, vouchers and invoices, commercial letters) is a package decision and not confirmed"
+    },
+    {
+      "item_prefixes": [
+        "DE-DET-"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "Package choice, no source",
+      "note": "Accounts of the roles of account determination. Seven system accounts are suffixed SKR03 accounts, a package choice without legal claim, to be confirmed with the first German client and the legal reviewer"
+    },
+    {
+      "item_prefixes": [
+        "DE-POL-"
+      ],
+      "status": "UNVERIFIED",
+      "note": "No tested German requirement for DATE_ORDER or clearing in the legal series was found. Ist-Versteuerung is not supported (ADR-199)"
+    },
+    {
+      "artefacts": [
+        "de-skr03-chart-structure"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "SKR03, not read in this build",
+      "note": "Block names are the author's, not the official groups"
+    },
+    {
+      "artefacts": [
+        "de-vat-return-layout"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "ELSTER Umsatzsteuer-Voranmeldung, not read in this build",
+      "note": "Labels and the formula of Kz 83 from knowledge"
+    },
+    {
+      "artefacts": [
+        "de-payment-schemes",
+        "de-reference-algorithms"
+      ],
+      "status": "UNVERIFIED",
+      "source_ref": "NOT_READ: Bundesbank, EPC and bank documents",
+      "note": "Rules from the author's knowledge. Vectors computed by the build from the rules as written. The IBAN example and the RF example pass their checks"
+    }
+  ]
+}

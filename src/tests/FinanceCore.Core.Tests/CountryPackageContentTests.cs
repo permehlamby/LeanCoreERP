@@ -20,7 +20,7 @@ public class CountryPackageContentTests
     private static List<JsonObject> Objects(JsonObject file, string key = "objects") => ((JsonArray)file[key]!).Select(x => (JsonObject)x!).ToList();
     private static string S(JsonNode? n) => (string)n!;
 
-    public static TheoryData<string> Packages => new() { "DK", "SE" };
+    public static TheoryData<string> Packages => new() { "DK", "SE", "DE" };
 
     [Theory, MemberData(nameof(Packages))]
     public void EveryFileOfTheManifestExistsAndTheCountryMatches(string package)
@@ -122,7 +122,7 @@ public class CountryPackageContentTests
                 // output VAT on the primary line, the same amount as input VAT on the counter line
                 // (DK also has reverse-charge codes without deduction, which have no counter box; every SE reverse-charge code deducts in full)
                 var bx = ((JsonArray)v["boxes"]!).Select(b => (JsonObject)b!).ToList();
-                if (package == "SE") Assert.Contains(bx, b => S(b["line_side"]) == "COUNTER" && S(b["amount_kind"]) == "TAX" && (int)b["sign"]! == 1);
+                if (package != "DK") Assert.Contains(bx, b => S(b["line_side"]) == "COUNTER" && S(b["amount_kind"]) == "TAX" && (int)b["sign"]! == 1);
                 Assert.Contains(bx, b => S(b["line_side"]) == "PRIMARY" && S(b["amount_kind"]) == "TAX" && (int)b["sign"]! == -1);
             }
             foreach (var b in ((JsonArray)v["boxes"]!).Select(b => (JsonObject)b!))
@@ -140,7 +140,7 @@ public class CountryPackageContentTests
         }
         // every box is used by at least one code (a dead box would be a mapping error), except where the package says so
         var used = codes.SelectMany(c => ((JsonArray)c["version"]!["boxes"]!).Select(b => S(b!["box"]))).ToHashSet();
-        if (package == "SE") Assert.Empty(boxCodes.Except(used));
+        if (package != "DK") Assert.Empty(boxCodes.Except(used));
     }
 
     [Theory, MemberData(nameof(Packages))]
@@ -159,7 +159,7 @@ public class CountryPackageContentTests
             if (r["tax_class"] is { } cls) Assert.Matches("^EU_VAT:tcl_(goods|services)$", S(cls));
         }
         // a code that no rule can propose could never be used on a document
-        if (package == "SE") Assert.Empty(codes.Except(reachable));
+        if (package != "DK") Assert.Empty(codes.Except(reachable));
         // the domestic scenario of the journal rule is ranked below the AR and AP rules
         var journal = rules.Single(r => r["transaction_type"] is null);
         Assert.Equal(90, (int)journal["priority"]!);
@@ -200,6 +200,7 @@ public class CountryPackageContentTests
         foreach (var r in rules.Where(r => S(r["record_class"]).EndsWith("SNAPSHOT"))) Assert.True(((int?)r["retention_years"] ?? (int)defaults["retention_years"]!) >= ledger);
         if (package == "SE") { Assert.Equal("CALENDAR_YEAR_END_OF_FISCAL_YEAR", S(defaults["start_event"])); Assert.Equal(7, (int)defaults["retention_years"]!); }
         if (package == "DK") Assert.Equal(5, (int)defaults["retention_years"]!);
+        if (package == "DE") { Assert.Equal("CALENDAR_YEAR_END_OF_RECORD", S(defaults["start_event"])); Assert.Equal(10, (int)defaults["retention_years"]!); Assert.Equal(8, (int)rules.Single(r => S(r["record_class"]) == "INVOICE_ISSUE")["retention_years"]!); }
     }
 
     [Theory, MemberData(nameof(Packages))]
@@ -225,7 +226,7 @@ public class CountryPackageContentTests
         var artefacts = Objects(Read(package, "app/app-content.json"), "artefacts").Where(a => a["file"] is not null).Select(a => S(a["name"])).ToList();
         var covered = records.Where(r => r["artefacts"] is not null).SelectMany(r => ((JsonArray)r["artefacts"]!).Select(S)).ToHashSet();
         // the payment artefacts are covered in both packages, the chart structure and the return layout in SE (the DK records name the source of the chart by prefix only)
-        Assert.All(artefacts.Where(a => a.Contains("payment") || a.Contains("algorithms") || (package == "SE" && (a.Contains("chart") || a.Contains("layout")))), a => Assert.Contains(a, covered));
+        Assert.All(artefacts.Where(a => a.Contains("payment") || a.Contains("algorithms") || (package != "DK" && (a.Contains("chart") || a.Contains("layout")))), a => Assert.Contains(a, covered));
     }
 
     [Fact]
@@ -304,5 +305,47 @@ public class CountryPackageContentTests
         var digits = string.Concat((iban[4..] + iban[..4]).Select(ch => char.IsLetter(ch) ? (ch - 55).ToString() : ch.ToString()));
         Assert.Equal(1, (int)(System.Numerics.BigInteger.Parse(digits) % 97));
         Assert.Equal(24, iban.Length);
+    }
+
+    [Fact]
+    public void TheGermanPackageKeepsTheCashMethodOutAndMapsTheKennzahlen()
+    {
+        JsonObject manifest = Read("DE", "package.json");
+        var filing = ((JsonArray)manifest["inputs"]!).Select(i => (JsonObject)i!).Single(i => S(i["name"]) == "filing_frequency");
+        Assert.Equal(["MONTHLY", "QUARTERLY"], ((JsonArray)filing["allowed"]!).Select(S).ToArray());
+        Assert.Equal("EUR", S(((JsonArray)manifest["inputs"]!).Select(i => (JsonObject)i!).Single(i => S(i["name"]) == "local_currency")["default"]));
+        var policy = ((JsonArray)Read("DE", "policy.json")["policy"]!).Select(p => (JsonObject)p!).Single(p => S(p["policy_key"]) == "TAX_POINT_RULE");
+        Assert.NotEqual("PAYMENT_DATE", S(policy["value"]));
+        var codes = Objects(Read("DE", "core/tax_code.json")).ToDictionary(c => S(c["code"]));
+        foreach (int profile in new[] { 1, 2, 3, 4 }) Assert.Contains(codes.Values, c => ((JsonArray)c["profiles"]!).Any(p => (int)p! == profile));
+        Assert.Equal("19.0000", S(codes["U19"]["version"]!["rate"]));
+        Assert.Equal("7.0000", S(codes["V07"]["version"]!["rate"]));
+        Assert.Equal(["DE_KZ81", "DE_T_OUT19"], codes["U19"]["version"]!["boxes"]!.AsArray().Select(b => S(b!["box"])).ToArray());
+        Assert.Equal(["DE_KZ89", "DE_T_IGE19", "DE_KZ61"], codes["IGE19"]["version"]!["boxes"]!.AsArray().Select(b => S(b!["box"])).ToArray());
+        Assert.Equal("GOODS", S(codes["UIG-V"]["version"]!["ec_list_category"]));
+        Assert.Equal("PRO_RATA", S(codes["VP19"]["version"]!["deduction_key"]));
+        Assert.Equal("70.0000", S(codes["VB19"]["version"]!["deductible_pct"]));
+        Assert.All(codes.Values.Where(c => c["version"]!["deduction_key"] is not null), c => Assert.DoesNotContain(1, ((JsonArray)c["profiles"]!).Select(p => (int)p!)));
+    }
+
+    [Fact]
+    public void TheCheckDigitVectorsOfTheGermanPaymentIdentifiersAreReproduced()
+    {
+        static System.Numerics.BigInteger Mod97(string s) => System.Numerics.BigInteger.Parse(string.Concat(s.Select(ch => char.IsLetter(ch) ? (ch - 55).ToString() : ch.ToString()))) % 97;
+        var file = Read("DE", "app/payment/de-reference-algorithms.json");
+        var algorithms = Objects(file, "algorithms");
+        var ibanVectors = ((JsonArray)algorithms.Single(a => S(a["code"]) == "ISO13616_MOD97")["test_vectors"]!).Select(x => (JsonObject)x!).ToList();
+        Assert.Equal(1, (int)Mod97(S(ibanVectors[0]["iban"])[4..] + S(ibanVectors[0]["iban"])[..4]));
+        foreach (var v in ibanVectors.Skip(1))
+        {
+            string check = (98 - (int)Mod97(S(v["bban"]) + S(v["country"]) + "00")).ToString("00");
+            Assert.Equal(check, S(v["check"]));
+            if (v["iban"] is { } full) { Assert.Equal(22, S(full).Length); Assert.Equal(1, (int)Mod97(S(full)[4..] + S(full)[..4])); }
+        }
+        foreach (var v in ((JsonArray)algorithms.Single(a => S(a["code"]) == "ISO11649_RF")["test_vectors"]!).Select(x => (JsonObject)x!))
+        {
+            Assert.Equal((98 - (int)Mod97(S(v["reference"]) + "RF00")).ToString("00"), S(v["check"]));
+            Assert.Equal(1, (int)Mod97(S(v["reference"]) + S(v["full"])[..4]));
+        }
     }
 }
