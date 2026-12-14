@@ -25,6 +25,7 @@ public static class InventoryFields
         new("item_group_id", MasterKind.Id, 0, false), new("tax_class_id", MasterKind.Id),
         new("tracking_mode", MasterKind.Code, 50, false, TrackingModes), new("expiry_tracked", MasterKind.Bool, 0, false),
         new("weight_kg", MasterKind.Amount), new("volume_m3", MasterKind.Amount),
+        new("length_cm", MasterKind.Amount), new("width_cm", MasterKind.Amount), new("height_cm", MasterKind.Amount),
         new("standard_identifier", MasterKind.Text, 50), new("standard_identifier_scheme", MasterKind.Code, 50), new("commodity_code", MasterKind.Text, 20),
         new("status", MasterKind.Code, 50, false, ["ACTIVE", "BLOCKED"])
     ];

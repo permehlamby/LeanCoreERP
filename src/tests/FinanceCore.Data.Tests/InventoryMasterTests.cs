@@ -73,8 +73,10 @@ public class InventoryMasterTests
         Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await c.Cmds.CreateAsync("items", t.TenantId, Write(t, "i5"), new(D(("item_no", "D"), ("name", "D"), ("item_type", "SERVICE"), ("base_unit", "HUR"), ("quantity_scale", 0), ("item_group_id", group), ("tracking_mode", "LOT"))))));
         Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await c.Cmds.CreateAsync("items", t.TenantId, Write(t, "i6"), new(D(("item_no", "E"), ("name", "E"), ("item_type", "GOODS"), ("base_unit", "C62"), ("quantity_scale", 0), ("item_group_id", group), ("expiry_tracked", true))))));
         Assert.Equal(["SCHEMA.INVALID_VALUE"], Codes(await c.Cmds.CreateAsync("items", t.TenantId, Write(t, "i7"), new(D(("item_no", "F"), ("name", "F"), ("item_type", "GOODS"), ("base_unit", "KGM"), ("quantity_scale", 7), ("item_group_id", group))))));
-        Guid lot = await CreateAsync(c, "items", "i8", D(("item_no", "LOT-1"), ("name", "Milk"), ("item_type", "GOODS"), ("base_unit", "LTR"), ("quantity_scale", 3), ("item_group_id", group), ("tracking_mode", "LOT"), ("expiry_tracked", true), ("weight_kg", 1.03m)));
+        Guid lot = await CreateAsync(c, "items", "i8", D(("item_no", "LOT-1"), ("name", "Milk"), ("item_type", "GOODS"), ("base_unit", "LTR"), ("quantity_scale", 3), ("item_group_id", group), ("tracking_mode", "LOT"), ("expiry_tracked", true), ("weight_kg", 1.03m), ("length_cm", 30m), ("width_cm", 20m), ("height_cm", 10.5m)));
         Assert.Equal(1.03m, (await GetAsync(c, "items", lot)).GetProperty("weight_kg").GetDecimal());
+        var size = await GetAsync(c, "items", lot);
+        Assert.Equal([30m, 20m, 10.5m], [size.GetProperty("length_cm").GetDecimal(), size.GetProperty("width_cm").GetDecimal(), size.GetProperty("height_cm").GetDecimal()]);
 
         var updated = await c.Cmds.UpdateAsync("items", t.TenantId, Write(t, "u1"), new(item, 1, D(("name", "Widget XL"), ("status", "BLOCKED"))));
         Assert.True(updated.Status == CommandStatus.Ok, Describe(updated));

@@ -80,6 +80,7 @@ PK: (`tenant_id`, `item_id`). Unique (`tenant_id`, `item_no`).
 | tracking_mode | CODE | N | IAP. NONE, LOT, SERIAL |
 | expiry_tracked | BOOL | N | IAP. Lots need an expiry date. Only for LOT |
 | weight_kg, volume_m3 | DECIMAL | Y | Basis for landed cost allocation by weight or volume |
+| length_cm, width_cm, height_cm | DECIMAL | Y | The packed size of one base unit in centimetres, zero or more. Informational (freight and warehouse planning outside the ledger); no posting uses it (migration 0086) |
 | standard_identifier, standard_identifier_scheme | TEXT(50), CODE | Y | Item standard id for e-invoice lines (e.g. GTIN, 12, 9.2) |
 | commodity_code | TEXT(20) | Y | Customs tariff reference, informational (customs data stays out of finance, ADR-085) |
 | status | CODE | N | ACTIVE, BLOCKED, INACTIVE |
